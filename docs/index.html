@@ -261,6 +261,11 @@
       <div class="row debugonly" style="margin:14px 0 0;border-top:1px solid #272d3d;padding-top:14px"><button id="hapClear">Clear stuck buzz</button>
         <span class="note" style="flex:1">If the controller's haptics get stuck/buzzing, this re-inits them (same as pressing Steam).</span>
       </div>
+      <!-- Disconnect delay (firmware >= v23, field 79). Older firmware hides the row. -->
+      <div id="discHoldBlock" class="hide" style="margin:14px 0 0;border-top:1px solid #272d3d;padding-top:14px">
+        <div class="row"><label>Disconnect delay</label><input type="range" id="discHold" min="300" max="3000" step="100"><span class="val" id="discHoldV"></span></div>
+        <p class="note">How long the controller can go silent before Steam is told it disconnected. Longer rides out brief signal drops without the game losing the controller; shorter reports real disconnects sooner. Held buttons and sticks are released after 300 ms either way. 300 ms is the old behaviour.</p>
+      </div>
       <div class="row" style="margin:10px 0 0"><button id="ctlrOff">Turn off controller</button>
         <span class="note" style="flex:1">Fires the controller power-off (0x9F "off!", x3) — the same path Steam's "turn off controller" and host-suspend use. Watch the link status to see it disconnect.</span>
       </div>
@@ -1364,6 +1369,10 @@ function applyBlob(p){
   // Rumble shaping (protocol v21): firmware p[53]/p[195] = payload p[51]/p[193]. Strength is percent/2.
   const rumbleCap=(p[0]>=21 && p.length>193);
   const rumbleScale=rumbleCap?p[51]*2:200, rumbleStyle=rumbleCap?p[193]:0;
+  // Disconnect delay (protocol v23): firmware p[198] = payload p[196], in 100 ms units.
+  const discHoldCap=(p[0]>=23 && p.length>196);
+  $("#discHoldBlock").classList.toggle("hide", !discHoldCap);
+  if(discHoldCap) setSlider("discHold", p[196]*100);
   const rssi=(p.length>37?p[37]:0);
   // Reconciled firmware advertises RF recovery in the append-only v22 byte (firmware p[196] -> JS p[194]).
   // Keep the old p[179] check so the same panel can still talk to the hardware-validated pre-reconcile RF build.
@@ -1600,7 +1609,7 @@ function applyBlob(p){
   $("#dpadOld").classList.toggle("hide", dpadCap);
   if(dpadCap) for(const sel of document.querySelectorAll("select.chordD")){ if(document.activeElement!==sel) sel.value=chordD[+sel.dataset.i]; }
 }
-function fmtSlider(id,v){ return id==="hapBlockS" ? v+" s" : ""+v; }
+function fmtSlider(id,v){ return id==="hapBlockS" ? v+" s" : id==="discHold" ? v+" ms" : ""+v; }
 function setSlider(id,v){ const el=$("#"+id); if(document.activeElement!==el){ el.value=v; } $("#"+id+"V").textContent=fmtSlider(id,el.value); }
 
 let inflight=false;
@@ -2884,6 +2893,8 @@ for(const id of ["mDiv","mFric"]){
 $("#rumbleTest").onclick=async()=>{ if(dev){ await send([0x16]); log("test rumble sent (style "+$("#rumbleStyle").value+", "+$("#rumbleScale").value+"%)"); } };
 $("#rumbleStyle").addEventListener("change", ()=>setField(39, +$("#rumbleStyle").value));
 $("#rumbleScale").addEventListener("change", ()=>setField(22, (+$("#rumbleScale").value)/2));
+$("#discHold").addEventListener("input", ()=>{ $("#discHoldV").textContent=fmtSlider("discHold",$("#discHold").value); });
+$("#discHold").addEventListener("change", ()=>setField(79, (+$("#discHold").value)/100));
 $("#swGyroMap").addEventListener("change", ()=>setField(38, +$("#swGyroMap").value));
 $("#rfSurvey").onclick=()=>manualSurveyRf();
 $("#rfBuilder").onclick=()=>manualJournalBuilderRf();

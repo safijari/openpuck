@@ -1,6 +1,7 @@
 #include "config.h"
 #include "rf_link.h" // g_rxWin (poll RX window persisted here)
 #include "haptics.h" // g_hapticBlockOn, g_hapticBlockMs
+#include "puck_hid.h" // g_discHoldMs
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
 #include <string.h>
@@ -112,6 +113,9 @@ struct Cfg {
 	// pre-tail file) -> compiled default (on)
 	uint8_t suspendOff;
 	uint8_t ext[CFG_EXT_STORAGE_BYTES];
+	// disconnect hold (g_discHoldMs) in 100 ms units; 0xFF (short pre-tail
+	// file) or out of range -> compiled default
+	uint8_t discHold100;
 }; // rsvd0 = ex-padSmooth, now the one-shot debug-CDC arm
 
 // Shortest cfg.bin we still accept: the layout as of CFG_MAGIC 0xCF, i.e. everything before the appended tail.
@@ -155,7 +159,8 @@ void saveCfg()
 		  {},
 		  g_rumbleStyle,
 		  g_suspendOff,
-		  {} };
+		  {},
+		  (uint8_t)(g_discHoldMs / 100) };
 	memcpy(c.ext, g_cfgExt, sizeof c.ext);
 	for (int i = 0; i < ET_COUNT; i++) {
 		c.type[i] = g_type[i];
@@ -265,6 +270,12 @@ void loadCfg()
 			// suspend power-off enable (0xFF = a cfg.bin predating this tail field -> keep the on default)
 			if (c.suspendOff <= 1)
 				g_suspendOff = c.suspendOff;
+			{
+				const unsigned holdMs = c.discHold100 * 100u;
+				if (holdMs >= DISC_HOLD_MIN_MS &&
+				    holdMs <= DISC_HOLD_MAX_MS)
+					g_discHoldMs = (uint16_t)holdMs;
+			}
 
 			// The poll RX window is now FIXED (g_rxWin is const) -- any persisted rxWin10 is ignored.
 		}
