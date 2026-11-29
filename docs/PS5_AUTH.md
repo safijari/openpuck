@@ -122,8 +122,7 @@ wiki page has the step-by-step version with photos.
   lightbar, LED and volume updates. PS5-native games drive DualSense haptics
   as audio, which a non-DualSense device never receives. PS4 titles are
   untested.
-- Diagnostics: GET feature `0xEE` reports MAX3421E/adapter state, and
-  `0xD0`-`0xD8` return the console output reports captured during the last
-  PS5 session (saved to flash only on boots where a console sent an auth
-  challenge).
+- Diagnostics: GET feature `0xEE` reports MAX3421E/adapter state, plus the
+  signing round trip (count, min, avg, max) and longest loop stall since the
+  last read.
 - Only `2B81:0101` adapters are recognised.

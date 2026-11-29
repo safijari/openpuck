@@ -7,13 +7,9 @@
 #include "haptics.h"
 #include "usb_tx.h"
 #include <Adafruit_TinyUSB.h>
-#include <Adafruit_LittleFS.h>
-#include <InternalFileSystem.h>
 #include <SPI.h>
 #include <Arduino.h>
 #include <string.h>
-
-using namespace Adafruit_LittleFS_Namespace;
 
 Ps5AuthController g_ps5AuthCtl;
 
@@ -59,6 +55,9 @@ Ps5AuthController g_ps5AuthCtl;
 
 // A signed-report round trip normally takes a couple of USB frames; past this we assume it was lost.
 #define P5_HASH_TIMEOUT_MS 50u
+
+// Minimum spacing between reports to the console: DualSense / GP2040-CE cadence.
+#define P5_MIN_GAP_US 4000u
 
 #define P5_CONN_MS 1200u
 
@@ -173,120 +172,6 @@ static uint16_t p5AuthRead(uint8_t *buf, uint16_t reqlen, uint16_t n)
 	return n;
 }
 
-// ---- console output capture (diagnostic) ----
-// Records what the console sends besides the F0 challenge (output reports, other SET_REPORTs) so a
-// rumble layout can be read back on a computer after the puck has been on a PS5. Slots 0-3 keep the
-// first reports, 4-7 a ring of the latest distinct ones. Saved to flash only on boots where a console
-// challenged us, so a later bench boot doesn't overwrite it; GET_REPORT 0xD0-0xD7 (entries) and 0xD8
-// (counters) return the copy loaded at boot.
-#define P5_CAP_N 8
-#define P5_CAP_DATA 48
-#define P5_CAP_FILE "/p5cap.bin"
-#define P5_CAP_SAVE_MS 3000u
-
-struct P5CapEnt {
-	uint8_t rid, type, len, used;
-	uint8_t d[P5_CAP_DATA];
-};
-struct P5Cap {
-	uint32_t nOut, nOther;
-	uint8_t ring;
-	P5CapEnt e[P5_CAP_N];
-};
-static P5Cap s_cap, s_capSaved;
-static volatile bool s_capDirty, s_sawChallenge;
-static unsigned long s_capSaveMs;
-
-static void p5CapStore(P5CapEnt *e, uint8_t rid, hid_report_type_t type,
-		       uint8_t const *b, uint16_t n)
-{
-	e->rid = rid;
-	e->type = (uint8_t)type;
-	e->len = n > 255 ? 255 : (uint8_t)n;
-	e->used = 1;
-	memset(e->d, 0, P5_CAP_DATA);
-	memcpy(e->d, b, n < P5_CAP_DATA ? n : P5_CAP_DATA);
-}
-
-static void p5Capture(uint8_t rid, hid_report_type_t type, uint8_t const *b,
-		      uint16_t n)
-{
-	taskENTER_CRITICAL();
-	if (type == HID_REPORT_TYPE_OUTPUT)
-		s_cap.nOut++;
-	else
-		s_cap.nOther++;
-	int k;
-	for (k = 0; k < 4 && s_cap.e[k].used; k++)
-		;
-	if (k < 4) {
-		p5CapStore(&s_cap.e[k], rid, type, b, n);
-		s_capDirty = true;
-	} else {
-		P5CapEnt *last = &s_cap.e[4 + (s_cap.ring + 3) % 4];
-		uint16_t m = n < P5_CAP_DATA ? n : P5_CAP_DATA;
-		if (!last->used || last->rid != rid || last->len != n ||
-		    memcmp(last->d, b, m)) {
-			p5CapStore(&s_cap.e[4 + s_cap.ring], rid, type, b, n);
-			s_cap.ring = (s_cap.ring + 1) % 4;
-			s_capDirty = true;
-		}
-	}
-	taskEXIT_CRITICAL();
-}
-
-static void p5CapLoad()
-{
-	File f(InternalFS);
-	if (f.open(P5_CAP_FILE, FILE_O_READ)) {
-		if (f.read(&s_capSaved, sizeof s_capSaved) != sizeof s_capSaved)
-			memset(&s_capSaved, 0, sizeof s_capSaved);
-		f.close();
-	}
-}
-
-static void p5CapSave()
-{
-	if (!s_capDirty || !s_sawChallenge ||
-	    millis() - s_capSaveMs < P5_CAP_SAVE_MS)
-		return;
-	static P5Cap snap;
-	taskENTER_CRITICAL();
-	snap = s_cap;
-	s_capDirty = false;
-	taskEXIT_CRITICAL();
-	s_capSaveMs = millis();
-	InternalFS.remove(P5_CAP_FILE);
-	File f(InternalFS);
-	if (f.open(P5_CAP_FILE, FILE_O_WRITE)) {
-		f.write((const uint8_t *)&snap, sizeof snap);
-		f.close();
-	}
-}
-
-static uint16_t p5CapRead(uint8_t rid, uint8_t *buf, uint16_t reqlen)
-{
-	uint8_t tmp[4 + P5_CAP_DATA];
-	uint16_t n;
-	if (rid == 0xD8) {
-		memcpy(tmp, &s_capSaved.nOut, 4);
-		memcpy(tmp + 4, &s_capSaved.nOther, 4);
-		n = 8;
-	} else {
-		P5CapEnt const *e = &s_capSaved.e[rid - 0xD0];
-		tmp[0] = e->used;
-		tmp[1] = e->rid;
-		tmp[2] = e->type;
-		tmp[3] = e->len;
-		memcpy(tmp + 4, e->d, P5_CAP_DATA);
-		n = sizeof tmp;
-	}
-	if (n > reqlen)
-		n = reqlen;
-	memcpy(buf, tmp, n);
-	return n;
-}
-
 static uint16_t p5GetReport(uint8_t rid, hid_report_type_t type, uint8_t *buf,
 			    uint16_t reqlen)
 {
@@ -303,8 +188,6 @@ static uint16_t p5GetReport(uint8_t rid, hid_report_type_t type, uint8_t *buf,
 		return p5AuthRead(buf, reqlen, 63);
 	case RID_STATUS:
 		return p5AuthRead(buf, reqlen, 15);
-	case 0xD0 ... 0xD8:
-		return p5CapRead(rid, buf, reqlen);
 	case 0xEE:
 		// Bench diagnostic for tools/p5_check.py; not in the descriptor, so a console never asks for it.
 		buf[0] = s_chipRev;
@@ -369,17 +252,13 @@ static void p5SetReport(uint8_t rid, hid_report_type_t type, uint8_t const *b,
 			uint16_t n)
 {
 	if (type == HID_REPORT_TYPE_OUTPUT) {
-		p5Capture(rid, type, b, n);
 		p5Rumble(rid, b, n);
 		return;
 	}
-	if (type != HID_REPORT_TYPE_FEATURE || rid != RID_CHALLENGE) {
-		p5Capture(rid, type, b, n);
+	if (type != HID_REPORT_TYPE_FEATURE || rid != RID_CHALLENGE)
 		return;
-	}
 	if (n != 63)
 		return;
-	s_sawChallenge = true;
 	taskENTER_CRITICAL();
 	if (s_state == A_IDLE) {
 		s_auth[0] = RID_CHALLENGE;
@@ -612,7 +491,15 @@ static void p5SignStep()
 	// Sign a report as soon as a new controller frame lands (each carries a fresh IMU timestamp, so the
 	// struct always differs) instead of on a free-running 4 ms tick, which added up to 4 ms of wait on
 	// top of the adapter's ~2 ms signing round trip. The tick stays as the keep-alive for an idle link.
+	// Paced to a fixed P5_MIN_GAP_US schedule, though: the console takes this pad's reports at
+	// DualSense cadence (250/s), and streaming the ~333 Hz radio rate made latency creep up over a
+	// session as the surplus queued. A schedule rather than a minimum gap since the last send, because
+	// with 3 ms radio frames a plain gap waits for the frame after 4 ms and averages only ~205/s.
 	static PuckInput lastIn[NSLOT];
+	static uint32_t nextUs;
+	uint32_t nowUs = micros();
+	if ((int32_t)(nowUs - nextUs) < 0)
+		return;
 	int slot = p5ActiveSlot();
 	bool fresh = slot >= 0 &&
 		     memcmp(&g_in[slot], &lastIn[slot], sizeof(PuckInput)) != 0;
@@ -626,6 +513,11 @@ static void p5SignStep()
 		s_hashInFlight = true;
 		s_hashMs = s_lastSendMs = now;
 		s_sendUs = micros();
+		nextUs += P5_MIN_GAP_US;
+
+		// fell more than a slot behind (idle link, adapter stall): resync rather than burst to catch up
+		if ((int32_t)(nowUs - nextUs) > (int32_t)P5_MIN_GAP_US)
+			nextUs = nowUs;
 	}
 }
 
@@ -700,7 +592,6 @@ static uint8_t p5ProbeChip()
 void Ps5AuthController::begin()
 {
 	usbIdentity();
-	p5CapLoad();
 	g_p5.enableOutEndpoint(true);
 	g_p5.setReportCallback(p5GetReport, p5SetReport);
 	g_p5.setReportDescriptor(P5_HID_DESC, sizeof P5_HID_DESC);
@@ -736,7 +627,6 @@ void Ps5AuthController::task()
 		s_taskGapMax = nowUs - s_taskUs;
 	s_taskUs = nowUs;
 	p5Led();
-	p5CapSave();
 	if (!s_stage && millis() >= P5_HOST_START_MS)
 		p5HostStart();
 	if (!s_hostUp)
