@@ -12,6 +12,7 @@
 #include "fault_diag.h"
 #include "fw_update.h"
 #include "usb_tx.h"
+#include "mode_ble.h"
 #include "usb_mount.h" // modeSwitchReboot()
 #include "xinput_auth.h"
 #include <Arduino.h>
@@ -66,6 +67,11 @@ static void fwupAckPost(uint8_t status)
 
 static bool boardCommand(uint8_t op)
 {
+	// Staging uses NVMC directly. The SoftDevice owns flash programming.
+	if (g_usbMode == MODE_BLE && (op == 0x20 || op == 0x21 || op == 0x22)) {
+		fwupAckPost(FWUP_ERR_STATE);
+		return true;
+	}
 #if !OPK_HAS_ADAFRUIT_DFU
 	// The factory Open DFU bootloader uses a different settings page.
 	// 0x25 (full board wipe) is rejected for the same reason AND because its recovery story doesn't exist
@@ -105,7 +111,9 @@ static bool boardCommand(uint8_t op)
 //                [v21: p[53] rumble strength as PERCENT/2 (field 22, revived); p[195] rumble style
 //                 (field 39, RUMBLE_STYLE_* in haptics.h)]
 //                [v22: p[196] RF recovery status/journal transport capability marker (0x52)]
-#define WB_PAYLEN 195
+#define WB_PAYLEN 252
+
+static uint8_t bleForgetAck[3];
 // The blob send is drop-on-full (never blocks loop), so the vendor TX FIFO MUST be able to hold a whole blob
 // -- otherwise tud_vendor_write_available() never reaches the frame size and EVERY frame is dropped (blank
 // panel / stale mappings). The Makefile sets -DCFG_TUD_VENDOR_TX_BUFSIZE=256; guard it here so a build without
@@ -154,7 +162,7 @@ static void webusbSendBlob()
 	// 7 = +raw accel; 
 	// 6 = +swPro120/gyroScale)
 	// clang-format on
-	p[2] = 22;
+	p[2] = 25;
 	p[3] = g_usbMode;
 	p[4] = (uint8_t)g_mDiv;
 	p[5] = (uint8_t)g_mFric;
@@ -339,7 +347,28 @@ static void webusbSendBlob()
 	p[195] = g_rumbleStyle;
 	// v22: append-only RF recovery transport capability. p[181] remains the
 	// upstream Steam Machine toggle; older RF builds used that byte for 0x52.
-	p[196] = 0x52;
+	p[196] = g_usbMode == MODE_BLE ? 0 : 0x52;
+	const auto ble = blePairInfo();
+	p[197] = static_cast<uint8_t>(ble.status);
+	p[198] = ble.reportId;
+	p[199] = ble.reportSize;
+	const uint16_t bleValues[] = { ble.mapHandle, ble.inputHandle,
+				       ble.referenceHandle, ble.cccdHandle,
+				       ble.mapSize };
+	for (unsigned i = 0; i < sizeof(bleValues) / sizeof(bleValues[0]);
+	     i++) {
+		p[200 + 2 * i] = uint8_t(bleValues[i]);
+		p[201 + 2 * i] = uint8_t(bleValues[i] >> 8);
+	}
+	for (unsigned i = 0; i < sizeof(ble.offsets) / sizeof(ble.offsets[0]);
+	     i++) {
+		p[210 + 2 * i] = uint8_t(ble.offsets[i]);
+		p[211 + 2 * i] = uint8_t(ble.offsets[i] >> 8);
+	}
+	p[248] = static_cast<uint8_t>(ble.slotStatus[0]);
+	p[249] = static_cast<uint8_t>(ble.slotStatus[1]);
+	p[250] = ble.saved;
+	memcpy(p + 251, bleForgetAck, sizeof bleForgetAck);
 	// CRITICAL: usb_web.write() SPINS (`while (remain && _connected) yield();`) until the IN FIFO drains or the
 	// panel disconnects. If the panel holds the WebUSB interface open but stops reading its IN endpoint -- a
 	// backgrounded tab, or the host briefly not servicing transferIn under load -- the FIFO never empties and
@@ -811,7 +840,8 @@ void webusbPoll()
 			// 0x16 = test rumble (v21); extend this range whenever a new opcode is added, or the
 			// parser drops it as garbage and the handler below never runs.
 			if ((op < 0x01 || op > 0x1A) &&
-			    (op < 0x20 || op > 0x25)) { // resync: drop one byte
+			    (op < 0x20 || op > 0x2B || op == 0x26 ||
+			     op == 0x27)) { // resync: drop one byte
 				memmove(buf, buf + 1, --n);
 				continue;
 			}
@@ -829,13 +859,14 @@ void webusbPoll()
 			// 3-byte magic. Firmware update: 0x20 begin [size u32][crc32 u32], 0x21 data (6 B header +
 			// payload), 0x22/0x23/0x24 bare. (0x11/0x14/0x15 are bare lizard opcodes -> default 1.)
 			uint8_t need =
-				(op == 0x0D) ? 27 :
-				(op == 0x12) ? 18 :
-				(op == 0x18) ? 26 :
-				(op == 0x02) ? 3 :
+				(op == 0x0D)		   ? 27 :
+				(op == 0x12)		   ? 18 :
+				(op == 0x18)		   ? 26 :
+				(op == 0x02 || op == 0x2B) ? 3 :
 				(op == 0x03 || op == 0x05 || op == 0x0E ||
-				 op == 0x0F || op == 0x10 || op == 0x13) ?
-					       2 :
+				 op == 0x0F || op == 0x10 || op == 0x13 ||
+				 op == 0x29 || op == 0x2A) ?
+							     2 :
 				(op == 0x0A) ? 4 :
 				(op == 0x25) ? 5 :
 				(op == 0x20) ? 9 :
@@ -1288,20 +1319,25 @@ void webusbPoll()
 					persist = false;
 					break;
 				case 98:
-					(void)rfRecoveryRequestAmbientSurvey();
+					if (g_usbMode != MODE_BLE)
+						(void)rfRecoveryRequestAmbientSurvey();
 					g_rfStatusRequest = true;
 					persist = false;
 					break;
 				case 99:
-					(void)rfRecoveryRequestHop(v);
+					// Retuning an idle Steam link touches RADIO immediately.
+					if (g_usbMode != MODE_BLE)
+						(void)rfRecoveryRequestHop(v);
 					g_rfStatusRequest = true;
 					persist = false;
 					break;
 				case 101:
-					if (v)
-						(void)rfRecoveryRequestJournalBuilder();
-					else
-						rfRecoveryCancelJournalBuilder();
+					if (g_usbMode != MODE_BLE) {
+						if (v)
+							(void)rfRecoveryRequestJournalBuilder();
+						else
+							rfRecoveryCancelJournalBuilder();
+					}
 					g_rfStatusRequest = true;
 					persist = false;
 					break;
@@ -1331,6 +1367,49 @@ void webusbPoll()
 					saveCfg();
 				if (!rfStatusOnly)
 					g_blobRequest = true;
+			} else if (op == 0x29) {
+				const uint8_t slot = buf[1] & 0x7f;
+				const bool reset = buf[1] & 0x80;
+				uint8_t frame[35] = { 0xAF, 33, slot };
+				if (slot < NSLOT &&
+				    tud_vendor_write_available() >=
+					    sizeof frame) {
+					usbTxBoost();
+					const auto trace =
+						rfPollTrace(slot, reset);
+					const auto grants =
+						rfSharedGrantTrace(reset);
+					const uint32_t values[] = {
+						trace.sent,
+						trace.missed,
+						trace.maxGapUs,
+						grants.denied,
+						grants.budgetFaults,
+						grants.openStatus,
+						grants.requestStatus,
+						grants.noStart,
+					};
+					memcpy(frame + 3, values,
+					       sizeof values);
+					usb_web.write(frame, sizeof frame);
+					usb_web.flush();
+					usbTxUnboost();
+				}
+			} else if (op == 0x28) {
+				if (g_usbMode == MODE_BLE)
+					bleStartPairing(0);
+			} else if (op == 0x2A) {
+				if (g_usbMode == MODE_BLE)
+					bleStartPairing(buf[1]);
+			} else if (op == 0x2B) {
+				bleForgetAck[0] = buf[1];
+				bleForgetAck[1] = buf[2];
+				bleForgetAck[2] =
+					g_usbMode == MODE_BLE &&
+							bleForget(buf[1]) ?
+						1 :
+						2;
+				g_blobRequest = true;
 			} else if (op == 0x03) {
 				uint8_t m = buf[1];
 				if (modeValid(m) && !USBDevice.suspended()) {

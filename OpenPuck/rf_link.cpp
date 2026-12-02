@@ -571,6 +571,10 @@ static void rfHostFrameOnce(int slot, bool discovery)
 	// identical either way -- so the discovery frame can also double as a re-advertisement if needed.
 	const uint8_t *txBase = discovery ? g_rfBase : g_sessBase[slot];
 	uint8_t txPfx = discovery ? g_rfPrefix : g_sessPrefix[slot];
+	if (g_usbMode == MODE_BLE) {
+		rfSharedExchange(g_rfCh, txBase, txPfx, 0);
+		return;
+	}
 	rfConfig(g_rfCh);
 	rfSetAddr(txBase, txPfx);
 	NRF_RADIO->PACKETPTR = (uint32_t)rftx;
@@ -3324,6 +3328,33 @@ bool rfRecoveryRequestHop(uint8_t channel)
 // no reply, so they don't burn a full ~1.2ms window of dead air per haptic. Per-slot: the connected poll runs
 // on this slot's UNIQUE session address (one address per bonded controller); replies are demuxed by which
 // address the controller answers on (each controller only hears its own).
+static RfPollTrace g_pollTrace[NSLOT];
+
+static void rfNotePollTx(int slot, uint32_t now)
+{
+	static uint32_t last[NSLOT];
+	auto &trace = g_pollTrace[slot];
+	if (trace.sent) {
+		uint32_t gap = now - last[slot];
+		if (dwt_enabled())
+			gap &= UINT32_MAX / 64;
+		if (gap > trace.maxGapUs)
+			trace.maxGapUs = gap;
+	}
+	trace.sent++;
+	last[slot] = now;
+}
+
+RfPollTrace rfPollTrace(uint8_t slot, bool reset)
+{
+	if (slot >= NSLOT)
+		return {};
+	const auto trace = g_pollTrace[slot];
+	if (reset)
+		g_pollTrace[slot] = {};
+	return trace;
+}
+
 uint8_t rfConnTx(uint8_t ch, uint8_t s1, const uint8_t *payload, uint8_t plen,
 		 uint16_t rxWinUs)
 {
@@ -3333,34 +3364,54 @@ uint8_t rfConnTx(uint8_t ch, uint8_t s1, const uint8_t *payload, uint8_t plen,
 	rftx[0] = plen; // LENGTH = payload byte count
 	rftx[1] = s1; // S1 (type-specific)
 	memcpy(rftx + 2, payload, plen); // payload[0]=type byte, then data/TLVs
-	rfConfig(ch);
-	// connected poll runs on this slot's UNIQUE session addr (per-bond). g_curSlot is set by rfConnStep
-	// before each call; fall back to slot 0 if not (e.g. rf_diag paths).
+	// The frame parser and relay follow-ups run after the grant ends.
 	int slot = (g_curSlot >= 0 && g_curSlot < NSLOT) ? g_curSlot : 0;
-	rfSetAddr(g_sessBase[slot], g_sessPrefix[slot]);
-	NRF_RADIO->PACKETPTR = (uint32_t)rftx;
-	NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk |
-			    RADIO_SHORTS_END_DISABLE_Msk;
-	NRF_RADIO->EVENTS_DISABLED = 0;
-	NRF_RADIO->TASKS_TXEN = 1;
-	RWAIT_DISABLED();
-	NRF_RADIO->EVENTS_DISABLED = 0;
-	NRF_RADIO->PACKETPTR = (uint32_t)rfrx;
-	rfrx[0] = 0;
-	// RXEN->READY->START; catch the reply. ADDRESS->RSSISTART samples the reply's signal strength (read from
-	// RSSISAMPLE below, surfaced to Steam via report 0x7B); DISABLED->RSSISTOP closes the measurement.
-	NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk |
-			    RADIO_SHORTS_ADDRESS_RSSISTART_Msk |
-			    RADIO_SHORTS_DISABLED_RSSISTOP_Msk;
-	NRF_RADIO->EVENTS_END = 0;
-	NRF_RADIO->TASKS_RXEN = 1;
-	uint32_t t0 = micros();
-	while (!NRF_RADIO->EVENTS_END && (micros() - t0) < win) {
-	} // RX window (tunable 'r'; or relay override)
-	uint8_t rxlen = 0;
-	if (NRF_RADIO->EVENTS_END) {
+	const bool poll = !rxWinUs && plen && payload[0] == 0xE3;
+	const bool shared = g_usbMode == MODE_BLE;
+	bool received, transmitted = true, crcok = false;
+	uint8_t rssi = 0;
+	if (shared) {
+		const auto result = rfSharedExchange(ch, g_sessBase[slot],
+						     g_sessPrefix[slot], win);
+		transmitted = result.transmitted;
+		if (poll && transmitted)
+			rfNotePollTx(slot, result.txCycles / 64);
+		received = result.received && !result.budgetFault;
+		crcok = result.crcOk;
+		rssi = result.rssi;
+	} else {
+		rfConfig(ch);
+		rfSetAddr(g_sessBase[slot], g_sessPrefix[slot]);
+		NRF_RADIO->PACKETPTR = (uint32_t)rftx;
+		NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk |
+				    RADIO_SHORTS_END_DISABLE_Msk;
+		NRF_RADIO->EVENTS_DISABLED = 0;
+		if (poll)
+			rfNotePollTx(slot, micros());
+		NRF_RADIO->TASKS_TXEN = 1;
+		RWAIT_DISABLED();
+		NRF_RADIO->EVENTS_DISABLED = 0;
+		NRF_RADIO->PACKETPTR = (uint32_t)rfrx;
+		rfrx[0] = 0;
+		// RXEN->READY->START; catch the reply. ADDRESS->RSSISTART samples the reply's signal strength (read from
+		// RSSISAMPLE below, surfaced to Steam via report 0x7B); DISABLED->RSSISTOP closes the measurement.
+		NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk |
+				    RADIO_SHORTS_ADDRESS_RSSISTART_Msk |
+				    RADIO_SHORTS_DISABLED_RSSISTOP_Msk;
 		NRF_RADIO->EVENTS_END = 0;
-		bool crcok = NRF_RADIO->CRCSTATUS & 1;
+		NRF_RADIO->TASKS_RXEN = 1;
+		uint32_t t0 = micros();
+		while (!NRF_RADIO->EVENTS_END && (micros() - t0) < win) {
+		} // RX window (tunable 'r'; or relay override)
+		received = NRF_RADIO->EVENTS_END != 0;
+		if (received) {
+			NRF_RADIO->EVENTS_END = 0;
+			crcok = NRF_RADIO->CRCSTATUS & 1;
+			rssi = NRF_RADIO->RSSISAMPLE & 0x7f;
+		}
+	}
+	uint8_t rxlen = 0;
+	if (received) {
 		rxlen = rfrx[0];
 		// reply arrived but CRC failed -> RF quality (channel/interference)
 		if (!crcok) {
@@ -3416,8 +3467,7 @@ uint8_t rfConnTx(uint8_t ch, uint8_t s1, const uint8_t *payload, uint8_t plen,
 				// link alive -> loop() suppresses the redundant E1 beacon
 				g_connReplyMs[s] = millis();
 				// |dBm| of this reply (started by the ADDRESS short)
-				uint8_t rs =
-					(uint8_t)(NRF_RADIO->RSSISAMPLE & 0x7F);
+				uint8_t rs = rssi;
 				// EWMA, ~8-sample horizon, per-slot
 				if (rs)
 					g_linkRssi[s] =
@@ -3975,9 +4025,15 @@ uint8_t rfConnTx(uint8_t ch, uint8_t s1, const uint8_t *payload, uint8_t plen,
 		g_stNoRx[slot]++;
 		g_qosBad++;
 	}
-	NRF_RADIO->TASKS_DISABLE = 1;
-	RWAIT_DISABLED();
-	NRF_RADIO->EVENTS_DISABLED = 0;
+	if (!shared) {
+		NRF_RADIO->TASKS_DISABLE = 1;
+		RWAIT_DISABLED();
+		NRF_RADIO->EVENTS_DISABLED = 0;
+	}
+	if (poll) {
+		if (transmitted && (!crcok || !rxlen || rfrx[2] < 0xf0))
+			g_pollTrace[slot].missed++;
+	}
 	if (plen && payload[0] == 0xE3 && g_curSlot >= 0 && g_curSlot < NSLOT)
 		rfLinkQualityNotePoll(g_curSlot, rxlen != 0);
 	return rxlen;
@@ -4158,6 +4214,80 @@ static void rfConnStep()
 			doPoll(k);
 		}
 	}
+}
+
+void rfSharedLinkTask()
+{
+	static int active = -1;
+	static uint8_t nextPoll, nextDiscovery, nextKeepalive;
+	static uint32_t lastPollCycles;
+	static bool relayTurn;
+	const uint32_t nowMs = millis();
+
+	if (active >= 0 &&
+	    (!g_slot[active].used || nowMs - g_connReplyMs[active] >= 300u)) {
+		memset(&g_in[active], 0, sizeof g_in[active]);
+		g_active->onReport45(active, nullptr, true, 0);
+		active = -1;
+	}
+	if (nowMs - g_connCooldown <= 2500u)
+		return;
+
+	const uint32_t now = DWT->CYCCNT;
+	if (now - lastPollCycles < (uint32_t)g_pollUs * 64)
+		return;
+	lastPollCycles = now;
+
+	// Each exchange type needs its own cursor so a beacon cadence
+	// cannot repeatedly skip the same saved slot during acquisition.
+	auto selectSlot = [&](uint8_t &next) {
+		if (active >= 0)
+			return active;
+		for (int n = 0; n < NSLOT; n++) {
+			const int slot = (next + n) % NSLOT;
+			if (g_slot[slot].used) {
+				next = (slot + 1) % NSLOT;
+				return slot;
+			}
+		}
+		return -1;
+	};
+
+	if (nowMs - g_lastDisc >= 200u) {
+		g_lastDisc = nowMs;
+		g_rfCh = 2;
+		rfHostFrameOnce(selectSlot(nextDiscovery), true);
+		return;
+	}
+	if (nowMs - g_lastSessBeacon >= 25u) {
+		g_lastSessBeacon = nowMs;
+		g_rfCh = g_sessCh;
+		rfHostFrameOnce(selectSlot(nextKeepalive), false);
+		return;
+	}
+
+	const int slot = selectSlot(nextPoll);
+	if (slot < 0)
+		return;
+	g_curSlot = slot;
+	if (active >= 0) {
+		rfConnQueueHapticRelay();
+		if (relayTurn) {
+			relayTurn = false;
+			const uint8_t s1 = ((g_pollPid[slot] & 3) << 1) | 1;
+			if (rfConnFlushRelay(g_sessCh, s1)) {
+				g_pollPid[slot]++;
+				return;
+			}
+		}
+	}
+	relayTurn = true;
+	const uint32_t previousReply = g_connReplyMs[slot];
+	const uint8_t poll = 0xe3;
+	const uint8_t s1 = ((g_pollPid[slot]++ & 3) << 1) | 1;
+	rfConnTx(g_sessCh, s1, &poll, 1);
+	if (g_connReplyMs[slot] != previousReply)
+		active = slot;
 }
 
 void rfLinkTask()

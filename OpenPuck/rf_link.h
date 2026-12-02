@@ -223,3 +223,12 @@ void rfHopTo(uint8_t newCh);
 bool rfChannelHandoffHostGrace(int slot);
 // Per-loop: host-frame beacons + connected-mode poll + remote-wakeup + QoS hop + per-second stats.
 void rfLinkTask();
+
+struct RfPollTrace {
+	uint32_t sent;
+	uint32_t missed;
+	uint32_t maxGapUs;
+};
+
+RfPollTrace rfPollTrace(uint8_t slot, bool reset);
+void rfSharedLinkTask();

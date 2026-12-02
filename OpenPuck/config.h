@@ -60,7 +60,8 @@
 #define MODE_SINPUT 12
 // Real PS5 console, signed by a P5General-class auth adapter on a MAX3421E USB host (mode_ps5_auth.h)
 #define MODE_PS5_AUTH 13
-#define MODE_MAX 13
+#define MODE_BLE 14
+#define MODE_MAX MODE_BLE
 
 // The two "game" personalities drop the wake-mouse + WebUSB interfaces so the device is a genuine single-HID PS
 // controller (some PC games -- e.g. Fortnite/UE GameInput -- refuse PS classification when extra interfaces are

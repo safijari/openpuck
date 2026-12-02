@@ -1,6 +1,7 @@
 #include "radio.h"
 #include "bonds.h" // g_slot[]
 #include "config.h"
+#include <nrf_soc.h>
 
 // Pairing rendezvous bytes from IBEX rodata. The 0x91A2A793 key preceding "ibex" is a DIFFERENT key,
 // NOT the discovery address.
@@ -145,11 +146,8 @@ void rfSetAddr(const uint8_t b4[4], uint8_t prefix)
 	NRF_RADIO->RXADDRESSES = 1u << 0;
 }
 
-void rfConfig(uint8_t ch)
+static void rfProgram(uint8_t ch)
 {
-	NRF_RADIO->TASKS_DISABLE = 1;
-	RWAIT_DISABLED();
-	NRF_RADIO->EVENTS_DISABLED = 0;
 	NRF_RADIO->MODE = ((uint32_t)g_mode << RADIO_MODE_MODE_Pos);
 	NRF_RADIO->FREQUENCY = ch;
 	// +8dBm = the nRF52840's max TX power (was 0dBm). The link margin is thin on
@@ -179,4 +177,179 @@ void rfConfig(uint8_t ch)
 	NRF_RADIO->CRCINIT = g_crcinit;
 	NRF_RADIO->DATAWHITEIV = g_whiteiv;
 	NRF_RADIO->PACKETPTR = (uint32_t)rfrx;
+}
+
+void rfConfig(uint8_t ch)
+{
+	NRF_RADIO->TASKS_DISABLE = 1;
+	RWAIT_DISABLED();
+	NRF_RADIO->EVENTS_DISABLED = 0;
+	rfProgram(ch);
+}
+
+namespace
+{
+// Leave room for crystal startup and a preceding BLE connection event.
+constexpr uint32_t requestUs = 5000;
+constexpr uint32_t cleanupUs = 200;
+
+struct GrantExchange {
+	uint8_t base[4];
+	uint8_t prefix;
+	uint8_t channel;
+	uint16_t rxUs;
+	uint16_t lengthUs;
+	RfExchangeResult result;
+	volatile bool done;
+};
+
+GrantExchange exchange;
+bool crystalRequested, crystalReady;
+RfGrantTrace trace = { 0, 0, NRF_ERROR_INVALID_STATE, NRF_ERROR_INVALID_STATE,
+		       0 };
+
+uint32_t slotTime()
+{
+	NRF_TIMER0->TASKS_CAPTURE[1] = 1;
+	return NRF_TIMER0->CC[1];
+}
+
+nrf_radio_signal_callback_return_param_t *slotSignal(uint8_t signal)
+{
+	static nrf_radio_signal_callback_return_param_t end = {
+		NRF_RADIO_SIGNAL_CALLBACK_ACTION_END, {}
+	};
+	if (signal != NRF_RADIO_CALLBACK_SIGNAL_TYPE_START)
+		return &end;
+
+	// TIMER0 starts at grant entry, before the priority-zero callback.
+	// Keep the clock and PPI under S140 ownership.
+	const uint32_t stopUs = exchange.lengthUs - cleanupUs;
+	const uint32_t returnUs = exchange.lengthUs - 100;
+	auto &result = exchange.result;
+	if (slotTime() + 450 + exchange.rxUs < stopUs &&
+	    NRF_RADIO->STATE == RADIO_STATE_STATE_Disabled) {
+		NRF_RADIO->POWER = 1;
+		NRF_RADIO->INTENCLR = UINT32_MAX;
+		rfProgram(exchange.channel);
+		rfSetAddr(exchange.base, exchange.prefix);
+		NRF_RADIO->PACKETPTR = (uint32_t)rftx;
+		NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk |
+				    RADIO_SHORTS_END_DISABLE_Msk;
+		NRF_RADIO->EVENTS_DISABLED = 0;
+		result.txCycles = DWT->CYCCNT;
+		result.transmitted = true;
+		NRF_RADIO->TASKS_TXEN = 1;
+		while (!NRF_RADIO->EVENTS_DISABLED && slotTime() < stopUs) {
+		}
+		if (NRF_RADIO->EVENTS_DISABLED && exchange.rxUs &&
+		    slotTime() < stopUs) {
+			NRF_RADIO->PACKETPTR = (uint32_t)rfrx;
+			NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk |
+					    RADIO_SHORTS_END_DISABLE_Msk |
+					    RADIO_SHORTS_ADDRESS_RSSISTART_Msk |
+					    RADIO_SHORTS_DISABLED_RSSISTOP_Msk;
+			NRF_RADIO->EVENTS_END = 0;
+			const uint32_t rxEnd = slotTime() + exchange.rxUs;
+			NRF_RADIO->TASKS_RXEN = 1;
+			while (!NRF_RADIO->EVENTS_END && slotTime() < rxEnd &&
+			       slotTime() < stopUs) {
+			}
+			result.received = NRF_RADIO->EVENTS_END != 0;
+			if (result.received) {
+				result.crcOk = NRF_RADIO->CRCSTATUS & 1;
+				result.rssi = NRF_RADIO->RSSISAMPLE & 0x7f;
+			}
+		}
+
+		const bool stoppedOnBudget = slotTime() >= stopUs;
+		NRF_RADIO->SHORTS = 0;
+		NRF_RADIO->TASKS_RSSISTOP = 1;
+		if (NRF_RADIO->STATE != RADIO_STATE_STATE_Disabled) {
+			NRF_RADIO->TASKS_DISABLE = 1;
+			while (NRF_RADIO->STATE != RADIO_STATE_STATE_Disabled &&
+			       slotTime() < returnUs) {
+			}
+		}
+		result.budgetFault = stoppedOnBudget ||
+				     NRF_RADIO->STATE !=
+					     RADIO_STATE_STATE_Disabled ||
+				     slotTime() >= returnUs;
+	} else {
+		result.budgetFault = true;
+	}
+	__DMB();
+	exchange.done = true;
+	return &end;
+}
+}
+
+void rfSharedBegin()
+{
+	dwt_enable();
+	if (!dwt_enabled())
+		return;
+	trace.openStatus = sd_radio_session_open(slotSignal);
+	if (trace.openStatus == NRF_SUCCESS)
+		crystalRequested = sd_clock_hfclk_request() == NRF_SUCCESS;
+}
+
+RfExchangeResult rfSharedExchange(uint8_t ch, const uint8_t base[4],
+				  uint8_t prefix, uint16_t rxUs)
+{
+	if (trace.openStatus != NRF_SUCCESS) {
+		trace.denied++;
+		return {};
+	}
+	// A held S140 clock request keeps the crystal running while the
+	// scheduler places slots without its per-grant startup margin.
+	if (crystalRequested && !crystalReady) {
+		uint32_t running = 0;
+		crystalReady = sd_clock_hfclk_is_running(&running) ==
+				       NRF_SUCCESS &&
+			       running;
+	}
+	const uint8_t hfclk = crystalReady ?
+				      NRF_RADIO_HFCLK_CFG_NO_GUARANTEE :
+				      NRF_RADIO_HFCLK_CFG_XTAL_GUARANTEED;
+	const uint16_t lengthUs = rxUs + 1000;
+	const nrf_radio_request_t request = {
+		NRF_RADIO_REQ_TYPE_EARLIEST,
+		{ { hfclk, NRF_RADIO_PRIORITY_NORMAL, lengthUs, requestUs } }
+	};
+	memcpy(exchange.base, base, sizeof exchange.base);
+	exchange.prefix = prefix;
+	exchange.channel = ch;
+	exchange.rxUs = rxUs;
+	exchange.lengthUs = lengthUs;
+	exchange.result = {};
+	exchange.done = false;
+	__DMB();
+	const uint32_t start = DWT->CYCCNT;
+	trace.requestStatus = sd_radio_request(&request);
+	if (trace.requestStatus == NRF_SUCCESS) {
+		// Bluefruit drains SoC events, including BLOCKED and CANCELED.
+		// Wait past the latest permitted END before reusing the buffers.
+		while (!exchange.done &&
+		       DWT->CYCCNT - start <
+			       (requestUs + lengthUs + 200) * 64) {
+		}
+		if (exchange.done) {
+			__DMB();
+			if (exchange.result.budgetFault)
+				trace.budgetFaults++;
+			return exchange.result;
+		}
+		trace.noStart++;
+	}
+	trace.denied++;
+	return {};
+}
+
+RfGrantTrace rfSharedGrantTrace(bool reset)
+{
+	const auto snapshot = trace;
+	if (reset)
+		trace.denied = trace.budgetFaults = trace.noStart = 0;
+	return snapshot;
 }

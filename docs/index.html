@@ -186,9 +186,21 @@
         <button data-mode="10" class="modebtn">Original Xbox</button>
         <button data-mode="11" class="modebtn">DirectInput (sims)</button>
         <button data-mode="12" class="modebtn">SInput (SDL native)</button>
+        <button data-mode="14" class="modebtn" id="bleMode" hidden>Xbox BLE prototype</button>
         <button data-mode="13" class="modebtn">PS5 console (auth adapter)</button>
       </div>
       <p class="note">Switching reboots the copycat and re-enumerates USB (~2 s). WebUSB works in every mode, including Steam/Lizard with Steam running (Chrome claims the vendor interface; Steam keeps the HID slots). Switch HORIPAD + WebUSB is PC-only. Original Xbox emulates one Microsoft Controller S and uses the Xbox mapping tab; LB/RB become White/Black. It's for a real Original Xbox console — a PC needs a driver for the original Xbox controller to see it as a gamepad.</p>
+      <div id="blePairing" hidden>
+        <button id="blePair">Open 30-second pairing window</button>
+        <span id="blePairStatus" role="status"></span>
+        <div id="bleSlots" hidden>
+          <div class="row"><label>Xbox BLE 1</label><span id="bleStatus0"></span>
+            <button id="blePair0">Pair</button><button id="bleForget0">Forget</button></div>
+          <div class="row"><label>Xbox BLE 2</label><span id="bleStatus1"></span>
+            <button id="blePair1">Pair</button><button id="bleForget1">Forget</button></div>
+          <span id="bleForgetStatus" role="status"></span>
+        </div>
+      </div>
       <p class="note"><b>DirectInput</b> is for flight/space sims: every analog input is live at once, split over two joysticks (#1 sticks + triggers + 26 buttons, #2 trackpads + gyro). Trackpad axes hold their last position and re-centre on a pad click. <b>SInput</b> is the open SDL-native protocol — SDL3 / Steam Input read sticks, both analog triggers, gyro, both trackpads and battery from it natively, with rumble back from the host.</p>
       <div class="row"><label>Persist last mode</label>
         <button id="persistMode">off</button>
@@ -465,7 +477,7 @@
 </div>
 
 <script>
-const MODE_NAMES = ["Steam (puck)","Xbox 360","Switch (HORIPAD)","Lizard (always)","Switch Pro + gyro","PS5 DualSense","HID gyro (DS4)","PS5 (game/clean)","DS4 (game/clean)","PS3 (DualShock 3)","Original Xbox","DirectInput (sims)","SInput (SDL native)","PS5 console (auth adapter)"];
+const MODE_NAMES = ["Steam (puck)","Xbox 360","Switch (HORIPAD)","Lizard (always)","Switch Pro + gyro","PS5 DualSense","HID gyro (DS4)","PS5 (game/clean)","DS4 (game/clean)","PS3 (DualShock 3)","Original Xbox","DirectInput (sims)","SInput (SDL native)","PS5 console (auth adapter)","Xbox BLE prototype"];
 const CHORD_FIELD = [17, 18, 19];          // back4 + B/X/Y
 const CHORD_DPAD_FIELD = [34, 35, 36, 37]; // back4 + D-pad left/up/right/down (firmware protocol >= 18)
 const CHORD_DPAD_DEF = [9, 8, 7, 2];       // firmware defaults: PS3, DS4 game, PS5 game, Switch HORIPAD
@@ -1283,7 +1295,7 @@ function onGone(){
   window._flightAuto=false; // re-arm the one-shot flight-trail auto-load for the next reconnect
   window._wedgeEp=false; window._wedgePeak=0; // re-arm the live wedge logger for the next wedge episode
   window._lastBlobTs=0; window._hbLostEp=false; // re-arm the heartbeat watchdog (don't fire on a stale pre-reset timestamp)
-  polling=false; dev=null; tabInited=false; // re-default the config tab to the mode on next connect
+  polling=false; dev=null; tabInited=false; lastP=null; // re-default the config tab to the mode on next connect
   cloneRender();
   checkUpdateNotice(); // no device = no notice
   $("#connState").textContent="reconnecting…"; $("#connState").className="pill dn";
@@ -1297,6 +1309,7 @@ function onGone(){
 // Auto-reconnect when an authorized puck (re)appears — no button, no picker.
 navigator.usb && navigator.usb.addEventListener("connect", e=>{ if(!dev) autoConnect(); });
 navigator.usb && navigator.usb.addEventListener("disconnect", e=>{ if(e.device===dev) onGone(); });
+let bleForgetPending=null;
 async function send(bytes){
   if(!dev) return;
   try{ await dev.transferOut(epOut, new Uint8Array(bytes)); }
@@ -1329,6 +1342,7 @@ async function readFrame(marker, minLen, readLen){
 }
 async function readBlob(){ return readFrame(0xA5, 12); }
 function applyBlob(p){
+  const previousBleStatus = lastP?.[195];
   lastP=p; // remember for Export (carries every config field the panel shows)
   window._lastBlobTs=Date.now(); // feeds the host-side heartbeat watchdog (hard-wedge detection)
   // Lazy, capability-gated lizard-map load: only after a blob proves the puck speaks v16+ (the op-0x11 dump).
@@ -1351,6 +1365,46 @@ function applyBlob(p){
   const logEnabled=(p.length>35?p[35]:0);
   for(const el of document.querySelectorAll(".logonly")) el.style.display = logEnabled ? "" : "none";
   for(const b of document.querySelectorAll(".modebtn")) b.classList.toggle("active", +b.dataset.mode===mode);
+  const bleCap = p[0]>=24 && p.length>=196;
+  $("#bleMode").hidden = !bleCap;
+  const bleActive = bleCap && mode===14;
+  $("#blePairing").hidden = !bleActive;
+  if(bleActive){
+    const status = p[195];
+    const slots = p[0]>=25 && p.length>=252;
+    $("#bleSlots").hidden = !slots;
+    $("#blePair").hidden = $("#blePairStatus").hidden = slots;
+    if(slots) {
+      const ack = bleForgetPending;
+      if(ack && ack.device===dev && p[249]===ack.slot && p[250]===ack.token && p[251]) {
+        clearTimeout(ack.timeout);
+        bleForgetPending=null;
+        $("#bleForgetStatus").textContent = p[251]===1
+          ? "Xbox BLE "+(ack.slot+1)+" pairing removed."
+          : "Xbox BLE "+(ack.slot+1)+" removal failed. Wait for pairing or reconnect to finish and retry.";
+      }
+      const pairing = p[246]===1 || p[247]===1;
+      for(let slot=0;slot<2;slot++){
+        const state = p[246+slot];
+        const saved = Boolean(p[248] & (1<<slot));
+        $("#bleStatus"+slot).textContent =
+          ["Unpaired","Pairing window open","Pairing window expired","Connected","Connection failed","Looking for paired controller"][state] || "";
+        $("#blePair"+slot).disabled = saved || pairing || Boolean(bleForgetPending);
+        $("#bleForget"+slot).disabled = !saved || Boolean(bleForgetPending);
+        $("#bleForget"+slot).dataset.token = (p[250]+1)&255;
+      }
+    }
+    $("#blePairStatus").textContent = ["Ready to pair","Pairing window open","Pairing window expired","Controller connected","Pairing failed","Looking for paired controller"][status] || "";
+    $("#blePair").disabled = status===1 || status===3;
+    if(status===3 && previousBleStatus!==3 && p.length>=246){
+      const le16 = offset => p[offset] | (p[offset+1]<<8);
+      const handle = offset => "0x"+le16(offset).toString(16);
+      const offsets = Array.from({length:19}, (_, i)=>le16(208+2*i));
+      log("Xbox HOGP report "+p[196]+" ("+p[197]+" B), map "+handle(198)+" ("+le16(206)+
+          " B), input "+handle(200)+", reference "+handle(202)+", CCCD "+handle(204)+
+          ". Bit offsets (LX, LY, RX, RY, LT, RT, hat, A, B, X, Y, LB, RB, View, Menu, Xbox, LS, RS, Share): "+offsets.join(", "));
+    }
+  }
   $("#mouseCard").style.opacity = (mode===1||mode===3)?1:0.5;
   // The custom map applies ONLY to pure Lizard (always) mode. Steam-mode seamless lizard keeps
   // the built-in default behavior, so the editor is shown only when the device is in Lizard mode.
@@ -2491,9 +2545,11 @@ $("#updAvail").onclick=()=>{ document.querySelector('#mainTabs .slot-tab[data-ta
 // update tab to be usable. Too old => banner explains + both cards go inert until a capable build is flashed
 // the manual way once.
 function updateFwGate(){
-  const ok = isDongle || !!(lastP && lastP[0]>=15);
+  const bleMode = !isDongle && lastP?.[1]===14;
+  const ok = isDongle || !!(lastP && lastP[0]>=15 && !bleMode);
   $("#updGate").classList.toggle("hide", ok);
   if(!ok) $("#updGateMsg").textContent =
+    bleMode ? "Switch to Steam mode to install a firmware update from this panel." :
     "This puck is running "+(blobBuildId(lastP)||"an unknown build")+" (status v"+(lastP?lastP[0]:"?")
     +"), which predates panel updates (needs v15+), so updating from this page is disabled. One manual flash "
     +"gets you back: click “UF2 DFU” in the top bar, then drag a panel-update-capable .uf2 onto the UF2BOOT "
@@ -2893,8 +2949,24 @@ for(const sel of document.querySelectorAll("select.chord")){
 for(const sel of document.querySelectorAll("select.chordD")){
   sel.addEventListener("change", ()=>setField(CHORD_DPAD_FIELD[+sel.dataset.i], +sel.value));
 }
+$("#blePair").onclick=()=>send([0x28]);
+for(let slot=0;slot<2;slot++){
+  $("#blePair"+slot).onclick=()=>send([0x2A,slot]);
+  $("#bleForget"+slot).onclick=()=>{
+    if(!dev || bleForgetPending || !confirm("Forget Xbox BLE "+(slot+1)+"?")) return;
+    const token = Number($("#bleForget"+slot).dataset.token);
+    const timeout = setTimeout(()=>{
+      bleForgetPending=null;
+      $("#bleForgetStatus").textContent="OpenPuck did not confirm the removal.";
+    }, 5000);
+    bleForgetPending={device:dev,slot,token,timeout};
+    $("#bleForgetStatus").textContent="Removing pairing…";
+    send([0x2B,slot,token]);
+  };
+}
 for(const b of document.querySelectorAll(".modebtn")){
   b.onclick=()=>{ const m=+b.dataset.mode;
+    if(m===14 && !(lastP && lastP[0]>=24 && lastP.length>=196)) return;
     const clean=(m===7||m===8||m===9||m===13);
     const msg="Switch to "+MODE_NAMES[m]+"? The copycat will reboot."+(clean?"\n\nNOTE: the game/clean PlayStation modes (and PS3 / PS5 console) drop WebUSB + host-wake, so THIS PANEL WILL DISCONNECT and can't reach the device while it's in this mode. To get back, chord on the controller: hold all four back paddles (L4+R4+L5+R5) + A to return to Steam mode. The back4+D-pad chords are how you get back INTO these modes without the panel — check their assignments in the chords card first.":"");
     if(confirm(msg)){ send([0x03, m]); log("mode switch requested — device will reboot"); } };

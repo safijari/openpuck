@@ -43,6 +43,7 @@ using namespace Adafruit_LittleFS_Namespace;
 #include "fault_diag.h"
 #include "fw_update.h"
 #include "usb_tx.h"
+#include "mode_ble.h"
 #include <stdio.h>
 
 #if CFG_TUD_HID < 4
@@ -70,7 +71,7 @@ static uint8_t g_usbCfgDesc[512];
 // D=ds4game 3=ps3 O=original-xbox J=dinput I=sinput K=ps5 console via auth adapter).
 // 'C' is reserved for the CDC mode, see puck_hid.cpp
 static const char MODE_SUFFIX[] = { 'X', 'N', 'L', 'P', 'S', 'G', 'Q',
-				    'D', '3', 'O', 'J', 'I', 'K' };
+				    'D', '3', 'O', 'J', 'I', 'K', 'B' };
 // Fixed-interface flags captured at boot so usbReenumerate (dynamic mount, no reboot) replays them.
 static bool s_dynWantWebusb = false, s_dynWantWakeMouse = false;
 
@@ -282,7 +283,8 @@ void setup()
 		"HIDGYRO(ds4+motion)",	 "PS5(dualsense,game/clean)",
 		"DS4(ds4,game/clean)",	 "PS3(dualshock3/sixaxis)",
 		"XBOX-OG(controller s)", "DINPUT(joystick+motion)",
-		"SINPUT(sdl-native)",	 "PS5(console via auth adapter)"
+		"SINPUT(sdl-native)",	 "PS5(console via auth adapter)",
+		"BLE(gamepad)"
 	};
 	Serial.printf("# copycat up: unit=%s board=%s, mode=%s\n", g_unit,
 		      g_board,
@@ -324,6 +326,12 @@ void setup()
 	NRF_WDT->RREN = WDT_RREN_RR0_Msk; // arm reload register 0
 	NRF_WDT->TASKS_START = 1;
 	// Capture the stuck PC on the WDT's pre-reset interrupt (software stand-in for SWD on the clone hangs).
+	if (g_usbMode == MODE_BLE) {
+		// Bluefruit treats a detached USB pull-up as a pending USBD READY
+		// event. Start it after the configured device has attached.
+		bleBegin();
+		return;
+	}
 	faultDiagArmHangCapture();
 	// Flash black box: at ~6s of loop stall (2s before the WDT reset) dump both tasks' stacked PCs + vitals
 	// to a reserved flash page -- the post-mortem channel that survives even the boards that wipe .noinit.
@@ -344,6 +352,17 @@ void loop()
 {
 	// feed the watchdog; if we ever stop, the ~8s WDT auto-resets us
 	NRF_WDT->RR[0] = WDT_RR_RR_Reload;
+	// Steam exchanges in this mode require S140 grants.
+	if (g_usbMode == MODE_BLE) {
+		faultDiagBeat();
+		webusbPoll();
+		g_active->task();
+		usbTxPump();
+		rfSharedLinkTask();
+		hapticTask();
+		yield();
+		return;
+	}
 	faultDiagBeat(); // loop heartbeat -- the SOF blob reports ms-since-beat so a wedge is visible live
 	faultDiagStackTick(); // per-task stack headroom (self-gated ~1Hz) -- usbd-overflow hypothesis check
 	faultDiagFlightTick(); // flight recorder: refresh vitals + heartbeat crumb + live CDC vitals line

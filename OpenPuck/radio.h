@@ -1,6 +1,6 @@
-// radio.h -- bare-metal nRF52 RADIO (ESB-style) hardware layer.
+// radio.h -- nRF52 RADIO (ESB-style) hardware layer.
 //
-// Drives the RADIO peripheral directly with NO SoftDevice (BLE is never started), coexisting with TinyUSB.
+// Standalone RF drives RADIO directly. BLE mode uses S140 timeslots.
 // Owns the register-level config (PHY/CRC/whitening/address, all live-tunable from the CDC console),
 // rfConfig()/rfSetAddr() to program the radio, and the rfrx/rftx DMA buffers. The puck protocol on top lives
 // in rf_link.cpp; the RE/calibration tooling in rf_diag.cpp.
@@ -68,3 +68,25 @@ uint8_t rfBitrev8(uint8_t x);
 void rfSetAddr(const uint8_t b4[4], uint8_t prefix);
 // Program MODE/FREQUENCY/PCNF/CRC/whitening from the tunables above onto channel ch (radio left disabled).
 void rfConfig(uint8_t ch);
+
+struct RfExchangeResult {
+	uint32_t txCycles;
+	uint8_t rssi;
+	bool transmitted;
+	bool received;
+	bool crcOk;
+	bool budgetFault;
+};
+
+void rfSharedBegin();
+RfExchangeResult rfSharedExchange(uint8_t ch, const uint8_t base[4],
+				  uint8_t prefix, uint16_t rxUs);
+struct RfGrantTrace {
+	uint32_t denied;
+	uint32_t budgetFaults;
+	uint32_t openStatus;
+	uint32_t requestStatus;
+	uint32_t noStart;
+};
+
+RfGrantTrace rfSharedGrantTrace(bool reset);
