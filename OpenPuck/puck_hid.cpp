@@ -226,6 +226,11 @@ static unsigned long g_resumeMs = 0;
 // How long to keep re-asserting the 0x79 DISCONNECT edge to Steam after a controller drops, so a single
 // lost report can't strand Steam in "connected" (see task()). Bounded to avoid forever-spamming disc.
 #define DISC_RESEND_MS 6000u
+// A fade near the RF cut-off leaves 300-800 ms reply gaps; a disconnect makes
+// Steam tear down and rebuild its virtual pad, turning a sub-second gap into a
+// 1-6 s controller loss in the game. Held input is already released at 300 ms
+// by rf_link's link-drop neutral, so holding the connection only hides the gap.
+uint16_t g_discHoldMs = DISC_HOLD_DEFAULT_MS;
 
 // ===================== puck feature command channel =====================
 // `slot` is the interface index (interface N == bond slot N).
@@ -492,9 +497,10 @@ static void handleSet(int slot, uint8_t rid, hid_report_type_t type,
 		// Report disconnected during the post-power-off hold so B4 agrees with the 0x79 disconnect (they used
 		// different windows -- 500ms here vs the 300ms conn/DOWN edge -- so right after a power-off Steam's B4
 		// probe answered "still connected" and contradicted the disconnect we just pushed).
+		// Same window as the 0x79 fade hold, so a probe mid-fade agrees too.
 		S.resp[2] = (slot >= 0 && slot < NSLOT && !g_xbox &&
 			     g_slot[slot].used && !slotPoweringOff(slot) &&
-			     ((millis() - g_connReplyMs[slot] < 500) ||
+			     ((millis() - g_connReplyMs[slot] < g_discHoldMs) ||
 			      rfChannelHandoffHostGrace(slot))) ?
 				    0x02 :
 				    0x01;
@@ -983,9 +989,12 @@ void SteamPuckController::task()
 		// Hold the slot DISCONNECTED through the controller's post-power-off F1 tail (see slotPoweringOff);
 		// otherwise a stray dying reply bounces conn true -> a phantom 0x79=02 that Steam reads as a reconnect
 		// and answers by re-running its connect config (the "reappears for a split second").
-		bool conn = !slotPoweringOff(s) &&
-			    ((millis() - g_connReplyMs[s] < 300) ||
-			     rfChannelHandoffHostGrace(s));
+		// A connect edge still needs a live reply (300 ms); only a slot
+		// Steam already sees as connected is held through a short gap.
+		unsigned long silentMs = millis() - g_connReplyMs[s];
+		bool linkLive = silentMs < 300 || rfChannelHandoffHostGrace(s);
+		bool fadeHold = usbConn[s] && silentMs < g_discHoldMs;
+		bool conn = !slotPoweringOff(s) && (linkLive || fadeHold);
 		// 0x79 connection state: on edge, then repeated every 750ms ONLY until Steam reacts (its first OUTPUT/
 		// settings write after the edge -- g_steamAliveMs). The real puck sends 0x79 ONCE, edge-triggered; an
 		// unconditional forever-resend re-triggers Steam's connect handling (connect chime) every 750ms before

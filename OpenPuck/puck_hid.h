@@ -42,6 +42,14 @@ void puckCmdLogDrain(void);
 // leaves the controller in its list. Called from hapticSendShutdown() so every power-off path is covered.
 void puckNotePowerOff(uint8_t slot);
 
+// How long a controller Steam already sees as connected may go silent before
+// the puck reports it disconnected (0x79). Persisted as ms/100; WebUSB field 79.
+// The minimum is the 300 ms link-up window, i.e. no hold at all.
+#define DISC_HOLD_MIN_MS 300u
+#define DISC_HOLD_MAX_MS 3000u
+#define DISC_HOLD_DEFAULT_MS 1500u
+extern uint16_t g_discHoldMs;
+
 class SteamPuckController : public IController {
     public:
 	void begin() override;
