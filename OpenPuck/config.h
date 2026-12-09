@@ -60,7 +60,14 @@
 #define MODE_SINPUT 12
 // Real PS5 console, signed by a P5General-class auth adapter on a MAX3421E USB host (mode_ps5_auth.h)
 #define MODE_PS5_AUTH 13
+#if SERIOUSPUCK
+// SeriousPuck: wired Xbox One / Series pad (GIP) for a real Xbox console; auth answered by a real controller
+// on the RP2040 USB host bridge (mode_xbone.h, seriouspuck_link.h)
+#define MODE_XBONE 14
+#define MODE_MAX 14
+#else
 #define MODE_MAX 13
+#endif
 
 // The two "game" personalities drop the wake-mouse + WebUSB interfaces so the device is a genuine single-HID PS
 // controller (some PC games -- e.g. Fortnite/UE GameInput -- refuse PS classification when extra interfaces are
@@ -96,6 +103,9 @@ static inline uint8_t etypeForMode(uint8_t m)
 	case MODE_XBOX:
 	// OG Xbox Controller S shares the Xbox layout / button config minus guide button
 	case MODE_XBOX_OG:
+#if SERIOUSPUCK
+	case MODE_XBONE:
+#endif
 		return ET_XBOX;
 	case MODE_SW_HORI:
 	case MODE_SW_PRO:
@@ -137,6 +147,10 @@ extern uint8_t g_chordDpad[4];
 extern bool g_persistMode;
 // one-shot: boot into this mode once then clear (!persistMode + explicit switch)
 extern uint8_t g_bootMode;
+#if SERIOUSPUCK
+// true when this boot's mode came from a one-shot bootMode (an explicit switch, e.g. back4+A -> Steam)
+extern bool g_bootModeExplicit;
+#endif
 
 extern bool g_isMachineInternal;
 

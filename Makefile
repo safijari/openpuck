@@ -12,7 +12,7 @@ CLANG_FORMAT ?= $(shell command -v clang-format-18 \
 
 # All hand-written C/C++ sources. Generated headers (git_version.h) are
 # gitignored and excluded here so formatting never touches them.
-FORMAT_FILES := $(shell find OpenPuck ReversePuckFirmware puck_sniffer pairtui \
+FORMAT_FILES := $(shell find OpenPuck ReversePuckFirmware puck_sniffer pairtui SeriousPuck tests/seriouspuck \
 	\( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' -o -name '*.ino' \) \
 	-not -name 'git_version.h' -not -path 'OpenPuck/src/libxsm3/*')
 
@@ -64,7 +64,8 @@ UF2_OUTPUT_DIR ?= build/openpuck
 # the bottom swallows it so make doesn't try to build the port path as a target.
 FLASH_PORT := $(filter-out format format-check check build build-raytac \
 	package-raytac flash-raytac deploy-raytac provision-raytac-softdevice \
-	build-recovery reversepuck reversepuck-flash reversepuck-deploy flash deploy,$(MAKECMDGOALS))
+	build-recovery reversepuck reversepuck-flash reversepuck-deploy flash deploy \
+	xs xs-nrf xs-bridge xs-test,$(MAKECMDGOALS))
 UPLOAD = arduino-cli upload -b $(FQBN) -p "$(FLASH_PORT)" OpenPuck
 
 # ReversePuck (controller dongle, 28DE:1302) build flags. It has ONE HID interface (core default 2 is fine),
@@ -75,7 +76,8 @@ RP_UPLOAD = arduino-cli upload -b $(FQBN) -p "$(FLASH_PORT)" ReversePuckFirmware
 
 .PHONY: format format-check check build build-raytac uf2 package-raytac \
 	flash-raytac deploy-raytac provision-raytac-softdevice build-recovery \
-	reversepuck reversepuck-flash reversepuck-deploy flash deploy
+	reversepuck reversepuck-flash reversepuck-deploy flash deploy \
+	xs xs-nrf xs-bridge xs-test
 
 ## Compile the firmware with the required USB flags baked in. Override CFG_TUD_HID / CFG_TUD_TASK_QUEUE_SZ /
 ## EXTRA_FLAGS / FQBN as make variables if needed.
@@ -142,6 +144,50 @@ build-recovery:
 uf2:
 	$(MAKE) build BUILD_PATH=$(UF2_BUILD_PATH) OUTPUT_DIR=$(UF2_OUTPUT_DIR) EXTRA_FLAGS="$(EXTRA_FLAGS)"
 	./gen_uf2.sh $(UF2_OUTPUT_DIR)/OpenPuck.ino.hex $(UF2_OUTPUT_DIR)/OpenPuck.ino.uf2
+
+# --- SeriousPuck XS: Xbox Series adapter (SeriousPuck/README.md) -------------
+# Stacked Seeed XIAO nRF52840 (MODE_XBONE towards the console) + XIAO RP2040 (USB host bridge
+# for the auth controller, keyboard and mouse). The XIAO bootloader carries S140 7.3.0, so the
+# app starts at 0x27000: Feather pin map with a linker script moved up 4 KB. XS_SD=6 builds
+# for a bootloader with S140 6.1.1 (stock Feather layout). The UART runs on pads D2/D3 of both
+# boards; XS_UART=d6d7 builds both images for D6/D7 instead.
+XS_OUT ?= build/xs
+XS_SD ?= 7
+XS_UART ?= d2d3
+_XS_D6D7 = $(if $(filter d6d7,$(XS_UART)),1,0)
+PICO_SDK_PATH ?= $(abspath ../pico-sdk)
+_XS_SD7 = $(if $(filter 7,$(XS_SD)),1)
+_XS_FLAGS = $(USB_EXTRA_FLAGS) -DSERIOUSPUCK=1 -DSP_UART_D6D7=$(_XS_D6D7) $(if $(_XS_SD7),-DFWUP_APP_BASE=0x27000UL)
+_XS_LD = $(if $(_XS_SD7),--build-property "build.ldscript=$(abspath SeriousPuck/nrf52840_s140_v7.ld)")
+_XS_NAME = seriouspuck-nrf52840-xiao$(if $(_XS_SD7),,-sd6)
+
+## Build both SeriousPuck XS images into build/xs/.
+xs: xs-nrf xs-bridge
+
+## XIAO nRF52840 image (OpenPuck + MODE_XBONE + UART link to the bridge).
+xs-nrf:
+	mkdir -p $(XS_OUT)
+	arduino-cli compile --clean -b $(FQBN) \
+		--build-path build/cache/xs-nrf$(XS_SD) --output-dir build/cache/xs-nrf$(XS_SD)/out \
+		--build-property "build.extra_flags=$(_XS_FLAGS)" \
+		--build-property "compiler.cpp.extra_flags=-std=gnu++17" \
+		--build-property "compiler.c.elf.extra_flags=$(OPENPUCK_LINK_FLAGS)" \
+		$(_XS_LD) OpenPuck
+	./gen_uf2.sh build/cache/xs-nrf$(XS_SD)/out/OpenPuck.ino.hex $(XS_OUT)/$(_XS_NAME).uf2
+
+## XIAO RP2040 image (pico-sdk USB host bridge).
+xs-bridge:
+	mkdir -p $(XS_OUT)
+	cmake -S SeriousPuck/bridge -B build/cache/xs-bridge -DCMAKE_BUILD_TYPE=Release \
+		-DPICO_SDK_PATH=$(PICO_SDK_PATH) -DSP_UART_D6D7=$(_XS_D6D7)
+	cmake --build build/cache/xs-bridge --parallel
+	cp build/cache/xs-bridge/seriouspuck_bridge.uf2 $(XS_OUT)/seriouspuck-rp2040-bridge.uf2
+
+## Host unit tests of the SeriousPuck code (no SDK or hardware).
+xs-test:
+	cmake -S tests/seriouspuck -B build/cache/xs-test
+	cmake --build build/cache/xs-test --parallel
+	ctest --test-dir build/cache/xs-test --output-on-failure
 
 ## Compile the ReversePuck controller dongle firmware (28DE:1302) with its WebUSB vendor flags baked in.
 reversepuck:
