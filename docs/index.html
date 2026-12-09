@@ -187,9 +187,11 @@
         <button data-mode="11" class="modebtn">DirectInput (sims)</button>
         <button data-mode="12" class="modebtn">SInput (SDL native)</button>
         <button data-mode="13" class="modebtn">PS5 console (auth adapter)</button>
+        <button data-mode="14" class="modebtn">Xbox Series (auth pad)</button>
       </div>
       <p class="note">Switching reboots the copycat and re-enumerates USB (~2 s). WebUSB works in every mode, including Steam/Lizard with Steam running (Chrome claims the vendor interface; Steam keeps the HID slots). Switch HORIPAD + WebUSB is PC-only. Original Xbox emulates one Microsoft Controller S and uses the Xbox mapping tab; LB/RB become White/Black. It's for a real Original Xbox console — a PC needs a driver for the original Xbox controller to see it as a gamepad.</p>
       <p class="note"><b>DirectInput</b> is for flight/space sims: every analog input is live at once, split over two joysticks (#1 sticks + triggers + 26 buttons, #2 trackpads + gyro). Trackpad axes hold their last position and re-centre on a pad click. <b>SInput</b> is the open SDL-native protocol — SDL3 / Steam Input read sticks, both analog triggers, gyro, both trackpads and battery from it natively, with rumble back from the host.</p>
+      <p class="note"><b>Xbox Series (auth pad)</b> needs the SeriousPuck XS build and its RP2040 bridge with an original Xbox controller plugged in (see SeriousPuck/README.md); the console authenticates through that controller. With a paired controller the XS build starts in this mode at power-on; back4+A returns to Steam for this panel.</p>
       <div class="row"><label>Persist last mode</label>
         <button id="persistMode">off</button>
         <span class="note" style="flex:1">Off (default): every restart / fresh reconnect boots into Steam mode. On: remembers the last mode you selected.</span>
@@ -297,6 +299,36 @@
         </table>
       </div>
       <div id="rfAmbientBars" style="display:flex;gap:4px;align-items:flex-end;height:76px;margin-top:12px;padding:8px;background:#151821;border:1px solid #272d3d;border-radius:6px"></div>
+    </div>
+
+    <div class="card wide hide" id="xsCard">
+      <h2>SeriousPuck XS (Xbox Series mode)</h2>
+      <p class="note" style="margin-top:0">Settings of mode 14. The panel can't reach the puck while it is in that mode, so edit them here in Steam mode; they are saved on the puck and applied the next time it enters Xbox Series mode.</p>
+      <div class="statgrid">
+        <div class="stat"><div class="k">RP2040 bridge</div><div class="v" id="xsBridge">—</div></div>
+        <div class="stat"><div class="k">Xbox controller</div><div class="v" id="xsPad">—</div></div>
+        <div class="stat"><div class="k">Keyboard / mouse</div><div class="v" id="xsKbm">—</div></div>
+        <div class="stat"><div class="k">UART bad / lost frames</div><div class="v" id="xsBad">—</div></div>
+      </div>
+      <div class="note" id="xsUart" style="margin-top:8px;font-variant-numeric:tabular-nums"></div>
+      <div class="row" style="margin-top:10px">
+        <button id="xsRefresh">Refresh</button>
+        <button id="xsResetPad">Restart controller</button>
+        <button id="xsProbe">Test RX wire</button>
+        <button id="xsBootsel">RP2040 → bootloader</button>
+      </div>
+      <p class="note"><strong>RP2040 → bootloader</strong> reboots the bridge into its USB drive (RPI-RP2) so a new <code>seriouspuck-rp2040-bridge.uf2</code> can be copied onto it — plug the RP2040's USB-C into the PC first.</p>
+      <h3>Gyro → right stick</h3>
+      <div id="xsGyro"></div>
+      <h3>Mouse → right stick</h3>
+      <div id="xsMouse"></div>
+      <h3>Steam Controller</h3>
+      <div id="xsMisc"></div>
+      <h3>Keyboard</h3>
+      <div id="xsKeys" class="chord-cols"></div>
+      <h3>Mouse buttons</h3>
+      <div id="xsMbtn" class="chord-cols"></div>
+      <div class="row"><button id="xsDefaults">Restore defaults</button></div>
     </div>
 
     <div class="card" id="mouseCard">
@@ -431,6 +463,7 @@
           <div><b>Drop a .uf2 file here</b> — or click to browse</div>
           <div class="note" id="uf2Sel" style="margin-top:6px">no file selected</div>
         </div>
+        <p class="note hide" id="xsUpdNote" style="margin-top:0">SeriousPuck XS: flash <code>build/xs/seriouspuck-nrf52840-xiao.uf2</code> (or the <code>-sd6</code> image on an S140 6.x bootloader). Official OpenPuck releases would remove the Xbox Series mode, so they are hidden. The RP2040 is updated separately: <b>RP2040 → bootloader</b> in the SeriousPuck XS card.</p>
         <div class="row" style="margin:0">
           <button id="uf2Flash" class="primary" disabled title="Pick a .uf2 file first">Flash firmware</button>
           <span class="note" style="flex:1;margin:0">The image is streamed over WebUSB into spare flash, verified <em>on the puck</em>, and applied on an automatic reboot. Nothing is armed until it verifies — a failed or interrupted transfer leaves the running firmware untouched, and even a power cut during the apply only leaves the puck in its UF2 bootloader for drag-and-drop recovery.</span>
@@ -465,7 +498,7 @@
 </div>
 
 <script>
-const MODE_NAMES = ["Steam (puck)","Xbox 360","Switch (HORIPAD)","Lizard (always)","Switch Pro + gyro","PS5 DualSense","HID gyro (DS4)","PS5 (game/clean)","DS4 (game/clean)","PS3 (DualShock 3)","Original Xbox","DirectInput (sims)","SInput (SDL native)","PS5 console (auth adapter)"];
+const MODE_NAMES = ["Steam (puck)","Xbox 360","Switch (HORIPAD)","Lizard (always)","Switch Pro + gyro","PS5 DualSense","HID gyro (DS4)","PS5 (game/clean)","DS4 (game/clean)","PS3 (DualShock 3)","Original Xbox","DirectInput (sims)","SInput (SDL native)","PS5 console (auth adapter)","Xbox Series (auth pad)"];
 const CHORD_FIELD = [17, 18, 19];          // back4 + B/X/Y
 const CHORD_DPAD_FIELD = [34, 35, 36, 37]; // back4 + D-pad left/up/right/down (firmware protocol >= 18)
 const CHORD_DPAD_DEF = [9, 8, 7, 2];       // firmware defaults: PS3, DS4 game, PS5 game, Switch HORIPAD
@@ -1151,7 +1184,7 @@ async function manualSurveyRf(){
   }
 }
 async function refreshRfStatus(survey=false){
-  if(!dev||isDongle||!rfCapable||rfBusy) return;
+  if(!dev||isDongle||!rfCapable||rfBusy||xsBusy) return;
   rfBusy=true;
   try{
     await waitIdle(); if(!dev) return;
@@ -1369,6 +1402,14 @@ function applyBlob(p){
   // Keep the old p[179] check so the same panel can still talk to the hardware-validated pre-reconcile RF build.
   rfCapable=(p.length>194 && p[194]===0x52) || (p.length>179 && p[179]===0x52);
   const rfCard=$("#rfRecoveryCard"); if(rfCard) rfCard.classList.toggle("hide", !rfCapable);
+  const xsWas=xsCapable;
+  xsCapable=p.length>195 && p[195]===0x58;
+  $("#xsCard").classList.toggle("hide", !xsCapable);
+  // Official releases are plain OpenPuck: they would drop mode 14 (and do not boot on an S140 7.x
+  // XIAO at all), so an XS puck is updated from its own local build only.
+  if(xsCapable){ const rc=$("#relCard"); if(rc) rc.style.display="none"; const ua=$("#updAvail"); if(ua) ua.classList.add("hide"); }
+  $("#xsUpdNote").classList.toggle("hide", !xsCapable);
+  if(xsCapable&&(!xsWas||Date.now()-xsLast>3000)) xsLoad(true);
   if(rfCapable&&Date.now()-rfLastRefresh>(rfHandoffActive||rfHopPending||rfSurveyRunning||rfSurveyPending?100:rfBuilderActive?500:2000)) refreshRfStatus(false);
 
 
@@ -1603,9 +1644,125 @@ function applyBlob(p){
 function fmtSlider(id,v){ return id==="hapBlockS" ? v+" s" : ""+v; }
 function setSlider(id,v){ const el=$("#"+id); if(document.activeElement!==el){ el.value=v; } $("#"+id+"V").textContent=fmtSlider(id,el.value); }
 
+
+// ---- SeriousPuck XS settings (XS build only: blob marker 0x58 at firmware p[197] -> JS p[195]) ----
+// 0x26 [field][value] sets (field 0xFF = restore defaults), 0x27 reads, 0x28 [cmd] sends a bridge command; each answers with 0xAE:
+// [version][count][values...][bridgeAlive][hostFlags][padVid u16][padPid u16][badFrames u32].
+const XS_ACTIONS=["— none —","A","B","X","Y","LB","RB","L3","R3","Menu","View","D-pad up","D-pad down","D-pad left","D-pad right","Guide (Xbox)","Left stick up","Left stick down","Left stick left","Left stick right","LT","RT","Menu mode toggle"];
+const XS_KEY_FIRST=17, XS_MOUSE_FIRST=39, XS_MENU_MOUSE_FIRST=44;
+const XS_KEYS=LZ_KEYS.concat([[0x35,"` ~"],[0x2f,"[ {"],[0x30,"] }"],[0x33,"; :"],[0x34,"' \""],[0x36,", <"],[0x37,". >"],[0x38,"/ ?"],
+  [0xe0,"Left Ctrl"],[0xe1,"Left Shift"],[0xe2,"Left Alt"],[0xe4,"Right Ctrl"],[0xe5,"Right Shift"],[0xe6,"Right Alt"]]);
+const XS_SLIDERS=[
+  ["xsGyro",2,"Sensitivity",1,100,v=>Math.round(3600/v)+"°/s"],
+  ["xsGyro",3,"Curve",20,200,v=>v+"%"],
+  ["xsGyro",4,"Dead-zone offset",0,60,v=>v+"%"],
+  ["xsGyro",5,"Smoothing",0,100,v=>v+"%"],
+  ["xsMouse",8,"Sensitivity",1,100,v=>""+v],
+  ["xsMouse",9,"Curve",20,200,v=>v+"%"],
+  ["xsMouse",10,"Dead-zone offset",0,60,v=>v+"%"],
+  ["xsMouse",11,"Smoothing",0,100,v=>v+"%"]];
+let xsCapable=false, xsBusy=false, xsLast=0, xsVals=null;
+function xsOpts(sel, list){ list.forEach(([v,n])=>{ const o=document.createElement("option"); o.value=v; o.textContent=n; sel.appendChild(o); }); }
+function xsSelectRow(parent, field, label, list){
+  const row=document.createElement("div"); row.className="row";
+  const l=document.createElement("label"); l.textContent=label; row.appendChild(l);
+  const sel=document.createElement("select"); sel.dataset.xs=field; xsOpts(sel,list);
+  sel.onchange=()=>xsSet(field,+sel.value); row.appendChild(sel); parent.appendChild(row);
+}
+function xsCheckRow(parent, field, bit, label){
+  const row=document.createElement("div"); row.className="row";
+  const l=document.createElement("label"); l.textContent=label; row.appendChild(l);
+  const cb=document.createElement("input"); cb.type="checkbox"; cb.dataset.xs=field; cb.dataset.bit=bit;
+  cb.onchange=()=>{ if(!xsVals) return; const v=cb.checked?(xsVals[field]|bit):(xsVals[field]&~bit); xsSet(field,v); };
+  row.appendChild(cb); parent.appendChild(row);
+}
+function xsBuild(){
+  const gyro=$("#xsGyro");
+  xsSelectRow(gyro,0,"Active",[[0,"Off"],[1,"Always"],[2,"While right pad touched"],[3,"While LT held (aim)"]]);
+  xsSelectRow(gyro,1,"Horizontal axis",[[0,"Yaw (turn)"],[1,"Roll (tilt)"]]);
+  for(const [box,f,label,min,max] of XS_SLIDERS){
+    const row=document.createElement("div"); row.className="row";
+    row.innerHTML=`<label>${label}</label><input type="range" min="${min}" max="${max}" step="1" data-xs="${f}"><span class="val" id="xsV${f}"></span>`;
+    const r=row.querySelector("input");
+    r.oninput=()=>{ $("#xsV"+f).textContent=XS_SLIDERS.find(x=>x[1]===f)[5](+r.value); };
+    r.onchange=()=>xsSet(f,+r.value);
+    $("#"+box).appendChild(row);
+  }
+  xsCheckRow(gyro,6,1,"Invert horizontal");
+  xsCheckRow(gyro,6,2,"Invert vertical");
+  const misc=$("#xsMisc");
+  xsCheckRow(misc,7,1,"Left pad as left stick");
+  xsCheckRow(misc,7,2,"Right pad as right stick");
+  xsCheckRow(misc,12,1,"Console rumble also on the Xbox controller");
+  const btns=XS_ACTIONS.slice(0,16).map((n,i)=>[i,n]);
+  ["L4","L5","R4","R5"].forEach((n,i)=>xsSelectRow(misc,13+i,"Paddle "+n,btns));
+  const keys=$("#xsKeys");
+  for(let a=1;a<XS_ACTIONS.length;a++) xsSelectRow(keys,XS_KEY_FIRST+a-1,XS_ACTIONS[a],XS_KEYS);
+  const acts=XS_ACTIONS.map((n,i)=>[i,n]), mb=$("#xsMbtn");
+  ["Left","Right","Middle","Back","Forward"].forEach((n,i)=>xsSelectRow(mb,XS_MOUSE_FIRST+i,n,acts));
+  ["Left (menu mode)","Right (menu mode)"].forEach((n,i)=>xsSelectRow(mb,XS_MENU_MOUSE_FIRST+i,n,acts));
+  $("#xsRefresh").onclick=()=>xsLoad(true);
+  $("#xsResetPad").onclick=()=>xsExchange([0x28,3]);
+  $("#xsProbe").onclick=()=>xsExchange([0x28,0x80]);
+  $("#xsBootsel").onclick=()=>{ if(confirm("Reboot the RP2040 bridge into its bootloader?")) xsExchange([0x28,2]); };
+  $("#xsDefaults").onclick=async()=>{
+    if(!confirm("Restore SeriousPuck XS defaults?")) return;
+    await xsExchange([0x26,0xFF,0]);
+  };
+}
+function xsApply(p){
+  const count=p[1], v=p.slice(2,2+count), d=2+count;
+  xsVals=Array.from(v);
+  for(const el of document.querySelectorAll("#xsCard [data-xs]")){
+    const f=+el.dataset.xs; if(f>=count||document.activeElement===el) continue;
+    if(el.type==="checkbox") el.checked=!!(v[f]&+el.dataset.bit);
+    else { el.value=v[f]; const lab=$("#xsV"+f); if(lab) lab.textContent=XS_SLIDERS.find(x=>x[1]===f)[5](v[f]); }
+  }
+  if(p.length<d+10) return;
+  const alive=p[d], fl=p[d+1], vid=p[d+2]|(p[d+3]<<8), pid=p[d+4]|(p[d+5]<<8);
+  const bad=(p[d+6]|(p[d+7]<<8)|(p[d+8]<<16)|(p[d+9]<<24))>>>0;
+  const hex=x=>x.toString(16).padStart(4,"0");
+  // Link revisions (firmware p[d+32], p[d+33]): the bridge's, and the one this nRF was built with.
+  const revB=p.length>d+33?p[d+32]:-1, revN=p.length>d+33?p[d+33]:-1;
+  $("#xsBridge").textContent=!alive?"no answer":
+    (revB>=0&&revB!==revN)?`connected — update the ${revB<revN?"RP2040":"nRF"} (link rev ${revB} vs ${revN})`:"connected";
+  $("#xsPad").textContent=!alive?"—":(fl&1)?(hex(vid)+":"+hex(pid)+((fl&2)?" ready":" starting")):"none";
+  $("#xsKbm").textContent=!alive?"—":((fl&4)?"keyboard":"no keyboard")+" / "+((fl&8)?"mouse":"no mouse");
+  $("#xsBad").textContent=""+bad;
+  if(p.length>d+34) APP_BASE=p[d+34]<<12;
+  if(p.length>=d+31){
+    const u32=o=>(p[o]|(p[o+1]<<8)|(p[o+2]<<16)|(p[o+3]<<24))>>>0;
+    const src=p[d+18], names=[[1,"overrun"],[2,"parity"],[4,"framing"],[8,"break"]].filter(([b])=>src&b).map(([,n])=>n);
+    const pr=p.length>d+31?p[d+31]:0;
+    const probe=!(pr&8)?"":(pr&1)?"RX wire driven high by the RP2040 (OK)":
+      !(pr&2)?"RX wire held LOW: shorted to GND or a damaged pin":
+      !(pr&4)?"RX wire shorted to TX":"RX wire floating: no connection to the RP2040";
+    $("#xsUart").textContent=(probe?"Wire test: "+probe+" · ":"")+`UART: ${u32(d+10)} bytes received · ${u32(d+14)} line errors${names.length?" ("+names.join(", ")+")":""} · ${u32(d+19)} bad frames · ${u32(d+23)} lost · ${u32(d+27)} ring overruns`;
+  }
+}
+async function xsExchange(bytes){
+  if(!dev||!xsCapable) return;
+  // One bulk-IN reader at a time: a concurrent RF status read would swallow the 0xAE reply.
+  while(xsBusy||rfBusy||lizardBusy||backupBusy) await new Promise(r=>setTimeout(r,10));
+  xsBusy=true;
+  try{
+    await waitIdle(); if(!dev) return;
+    await send(bytes);
+    const p=await readFrame(0xAE,2,256); if(p) xsApply(p);
+  }catch(e){ log("XS err: "+e.message); }
+  finally{ xsBusy=false; }
+}
+function xsSet(field,value){ return xsExchange([0x26,field,value]); }
+async function xsLoad(hello){
+  xsLast=Date.now();
+  if(hello){ await xsExchange([0x28,1]); await new Promise(r=>setTimeout(r,150)); }
+  await xsExchange([0x27]);
+}
+xsBuild();
+
 let inflight=false;
 async function refresh(){
-  if(!dev||inflight||capturing||backupBusy||flightBusy||lizardBusy||rfBusy) return; inflight=true;
+  if(!dev||inflight||capturing||backupBusy||flightBusy||lizardBusy||rfBusy||xsBusy) return; inflight=true;
   // try/finally: an exception anywhere in here (applyBlob included) must never leave inflight latched true --
   // that would silently kill all future polls and read as a fake "heartbeat lost".
   try{
@@ -2321,7 +2478,9 @@ $("#connectBtn").onclick=connect;
 //   - the boot-time apply orders its writes so an interruption leaves the board app-less (UF2 bootloader
 //     mass-storage recovery), never a crash-looping half image.
 const UF2_MAGIC0=0x0A324655, UF2_MAGIC1=0x9E5D5157, UF2_MAGIC_END=0x0AB16F30, UF2_FAMILY=0xADA52840;
-const APP_BASE=0x26000, FWUP_MAX_IMG=0x60000; // nRF52840 app base; staging cap (fw_update.h FWUP_MAX_IMG)
+const FWUP_MAX_IMG=0x60000; // staging cap (fw_update.h FWUP_MAX_IMG)
+// nRF52840 app base. SeriousPuck XS boards report theirs in the 0xAE frame (0x27000 on S140 7.x).
+let APP_BASE=0x26000;
 // Extract the contiguous application image from a .uf2 (gaps filled with 0xFF, length padded to a word).
 // Throws on anything that is not an nRF52840 app-region UF2 — the firmware re-checks everything, but a bad
 // file should fail at pick time, not after a reboot.
@@ -2339,7 +2498,8 @@ function uf2ToImage(buf){
     blocks.push({addr,len,off}); lo=Math.min(lo,addr); hi=Math.max(hi,addr+len);
   }
   if(!blocks.length) throw new Error("UF2 contains no flash data");
-  if(lo!==APP_BASE) throw new Error("image base 0x"+lo.toString(16)+" is not the app region (0x26000) — not an OpenPuck app UF2");
+  if(lo!==APP_BASE) throw new Error("image base 0x"+lo.toString(16)+" is not this puck's app region (0x"+APP_BASE.toString(16)+")"+
+    (xsCapable?" — use the seriouspuck-nrf52840-xiao"+(APP_BASE===0x27000?"":"-sd6")+".uf2 image":" — not an OpenPuck app UF2"));
   if(hi-lo>FWUP_MAX_IMG) throw new Error("image is "+Math.round((hi-lo)/1024)+" KiB — over the 384 KiB staged-update cap; flash it via UF2 DFU + drag-and-drop");
   const img=new Uint8Array((hi-lo+3)&~3).fill(0xFF); // firmware stages whole words
   for(const b of blocks) img.set(new Uint8Array(buf,b.off+32,b.len), b.addr-lo);
@@ -2475,7 +2635,7 @@ function verTriple(s){
 }
 function checkUpdateNotice(){
   const el=$("#updAvail");
-  if(!BETA_UI){ el.classList.add("hide"); return; }
+  if(!BETA_UI||xsCapable){ el.classList.add("hide"); return; }
   const inst=verTriple(blobBuildId(lastP));
   const rel=(relCache||[]).find(r=>!r.prerelease && relAsset(r,false));
   const latest=rel ? verTriple(rel.tag_name) : null;
@@ -2895,8 +3055,8 @@ for(const sel of document.querySelectorAll("select.chordD")){
 }
 for(const b of document.querySelectorAll(".modebtn")){
   b.onclick=()=>{ const m=+b.dataset.mode;
-    const clean=(m===7||m===8||m===9||m===13);
-    const msg="Switch to "+MODE_NAMES[m]+"? The copycat will reboot."+(clean?"\n\nNOTE: the game/clean PlayStation modes (and PS3 / PS5 console) drop WebUSB + host-wake, so THIS PANEL WILL DISCONNECT and can't reach the device while it's in this mode. To get back, chord on the controller: hold all four back paddles (L4+R4+L5+R5) + A to return to Steam mode. The back4+D-pad chords are how you get back INTO these modes without the panel — check their assignments in the chords card first.":"");
+    const clean=(m===7||m===8||m===9||m===13||m===14);
+    const msg="Switch to "+MODE_NAMES[m]+"? The copycat will reboot."+(clean?"\n\nNOTE: the game/clean PlayStation modes (and PS3 / PS5 console / Xbox Series) drop WebUSB + host-wake, so THIS PANEL WILL DISCONNECT and can't reach the device while it's in this mode. To get back, chord on the controller: hold all four back paddles (L4+R4+L5+R5) + A to return to Steam mode. The back4+D-pad chords are how you get back INTO these modes without the panel — check their assignments in the chords card first.":"");
     if(confirm(msg)){ send([0x03, m]); log("mode switch requested — device will reboot"); } };
 }
 updateUf2UI();

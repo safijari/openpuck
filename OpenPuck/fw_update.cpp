@@ -11,7 +11,10 @@
 // 0x26000-0xED000, internal LittleFS 0xED000-0xF4000, bootloader 0xF4000+, its settings page at 0xFF000.
 // We manage the TOP of the app region: the meta/commit page at 0xEC000 and the staged image right below it,
 // growing downward. Nothing outside [APP_BASE, 0xED000) is ever written except FWUP_BL_SETTINGS (see apply).
+// Overridable: boards whose bootloader carries S140 7.x (e.g. Seeed XIAO nRF52840) start the app at 0x27000.
+#ifndef FWUP_APP_BASE
 #define FWUP_APP_BASE 0x26000UL
+#endif
 #define FWUP_APP_END 0xED000UL
 #define FWUP_META 0xEC000UL
 // internal LittleFS (cfg.bin + bonds.bin) sits between the app region and the bootloader; wiped whole by the
@@ -25,8 +28,11 @@
 // journal end (0x88000) and staging. This keeps both update source and target
 // disjoint from learned RF history.
 #define FWUP_MAX_IMG (RF_CHANNEL_JOURNAL_BASE - FWUP_APP_BASE)
+// The cap check is for the default 0x26000 base; with a 0x27000 base (S140 7.x) the cap is 4 KiB smaller.
+#if FWUP_APP_BASE == 0x26000UL
 static_assert(FWUP_MAX_IMG == 0x60000UL,
 	      "RF journal layout changed the WebUSB application cap");
+#endif
 static_assert(RF_CHANNEL_JOURNAL_END <=
 		      ((FWUP_META - FWUP_MAX_IMG) & ~(FWUP_PAGE - 1UL)),
 	      "RF journal overlaps staged WebUSB firmware storage");
