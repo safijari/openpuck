@@ -1,4 +1,5 @@
 #include "mode_switch_pro.h"
+#include "event_queue.h"
 #include "triton.h"
 #include "gamepad_util.h"
 #include "config.h"
@@ -688,7 +689,7 @@ static void spiRead(uint8_t slot, uint32_t addr, uint8_t len, uint8_t *dst)
 	}
 }
 // Reply FIFO: the host's handshake/subcommand reports arrive in the USB ISR (jcSet); we enqueue the canonical
-// 0x81/0x21 reply and drain it from task() where sendReport is safe. SPSC ring, volatile indices. Per-slot: each
+// 0x81/0x21 reply and drain it from task() where sendReport is safe. Per-slot: each
 // Pro Controller runs its own handshake state machine, so each has its own reply queue. Every reply is sent as
 // a full 63-byte report (64 with the id): macOS IOHIDManager silently DROPS any input report shorter than the
 // descriptor-declared length (0x3F), so short 0x81/0x21 replies never reached the host.
@@ -697,22 +698,19 @@ struct JcRep {
 	uint8_t rid;
 	uint8_t data[JC_REPLEN];
 };
-#define JCQ_N 8
-static volatile uint8_t g_jcQh[NSLOT] = { 0, 0, 0, 0 };
-static volatile uint8_t g_jcQt[NSLOT] = { 0, 0, 0, 0 };
-static JcRep g_jcQ[NSLOT][JCQ_N];
+
+// Drops the newest when full; the host re-requests on timeout.
+static EventQueue<JcRep, 7, WhenFull::DropNewest> g_jcQ[NSLOT];
 static void jcEnq(uint8_t slot, uint8_t rid, const uint8_t *d, uint8_t len)
 {
-	uint8_t t = g_jcQt[slot];
-	uint8_t nt = (uint8_t)((t + 1) % JCQ_N);
-	if (nt == g_jcQh[slot])
-		return; // full -> drop; the host re-requests on timeout
 	if (len > JC_REPLEN)
 		len = JC_REPLEN;
-	g_jcQ[slot][t].rid = rid;
-	memset(g_jcQ[slot][t].data, 0, JC_REPLEN);
-	memcpy(g_jcQ[slot][t].data, d, len); // zero-pad to full report length
-	g_jcQt[slot] = nt;
+	g_jcQ[slot].push([&](JcRep &r) {
+		r.rid = rid;
+		memcpy(r.data, d, len);
+		// zero-pad to full report length
+		memset(r.data + len, 0, JC_REPLEN - len);
+	});
 }
 // Build the 0x21 reply (standard input prefix + ACK + echoed subcommand id + reply data) for a report-0x01 subcommand.
 static void jcSubcmd(uint8_t slot, uint8_t sub, const uint8_t *args,
@@ -944,7 +942,7 @@ void SwitchProController::mountSlots(uint8_t k)
 		// Each re-enumeration restarts the host handshake -- clear this USB slot's gate + reply FIFO so we
 		// don't stream 0x30 before the (new) host has re-selected report mode.
 		g_swProReportMode[u] = 0;
-		g_jcQh[u] = g_jcQt[u] = 0;
+		g_jcQ[u].clear();
 		// reset the rumble decoder + relay dedup so a stale amplitude from a
 		// prior session can't carry across the reconnect
 		hdrReset(u);
@@ -966,10 +964,9 @@ void SwitchProController::task()
 		}
 		// drain handshake/subcommand replies first (ordered) -- one report per slot per call so a
 		// bursty host-init doesn't starve the streamed 0x30
-		if (g_jcQh[s] != g_jcQt[s]) {
-			JcRep *r = &g_jcQ[s][g_jcQh[s]];
-			usbTxHid(&g_swPro[s], r->rid, r->data, JC_REPLEN);
-			g_jcQh[s] = (uint8_t)((g_jcQh[s] + 1) % JCQ_N);
+		JcRep r;
+		if (g_jcQ[s].pop(r)) {
+			usbTxHid(&g_swPro[s], r.rid, r.data, JC_REPLEN);
 			// one report per slot per call; the rest next loop
 			continue;
 		}

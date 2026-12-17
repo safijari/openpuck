@@ -7,6 +7,7 @@
 #include "mode_switch_hori.h"
 #include "mode_switch_pro.h"
 #include "rf_link.h"
+#include "usb_mount.h"
 
 using host::Bytes;
 using host::lastReport;
@@ -307,6 +308,61 @@ TEST(switch_pro_waits_for_the_host_handshake)
 	CHECK_EQ(ack[13], 0x03);
 	host::run(8);
 	CHECK_EQ(lastReport(0x30).size(), 63);
+}
+
+// USB command 0x80: 0x01 asks for the MAC, 0x02 and 0x03 are echoed back
+static void switchProCommand(uint8_t command)
+{
+	const uint8_t out[] = { 0x80, command };
+	host::hidAt(0).hostSet(0, HID_REPORT_TYPE_OUTPUT, out, sizeof out);
+}
+
+TEST(switch_pro_replies_keep_order_one_per_pass)
+{
+	host::link(0);
+	host::boot(g_switchPro, MODE_SW_PRO);
+	// Enough rounds to reuse entries, which must not leak the longer MAC
+	// reply into a short one
+	for (int round = 0; round < 10; round++) {
+		host::reports.clear();
+		for (uint8_t command : { 1, 2, 3 })
+			switchProCommand(command);
+		CHECK_EQ(host::reports.size(), 0);
+		for (uint8_t command : { 1, 2, 3 }) {
+			host::run(1);
+			CHECK_EQ(host::reports.size(), command);
+			Bytes reply = lastReport(0x81);
+			CHECK_EQ(reply.size(), 63);
+			CHECK_EQ(reply[0], command);
+			if (command == 1)
+				continue;
+			Bytes echo(63);
+			echo[0] = command;
+			CHECK(reply == echo);
+		}
+	}
+}
+
+TEST(switch_pro_keeps_the_first_seven_replies)
+{
+	host::link(0);
+	host::boot(g_switchPro, MODE_SW_PRO);
+	switchProCommand(3);
+	for (int i = 0; i < 9; i++)
+		switchProCommand(2);
+	host::run(20);
+	CHECK_EQ(host::reports.size(), 7);
+	CHECK_EQ(host::reports[0].data[0], 3);
+}
+
+TEST(switch_pro_reenumeration_discards_replies)
+{
+	host::link(0);
+	host::boot(g_switchPro, MODE_SW_PRO);
+	switchProCommand(2);
+	usbReenumerate(1);
+	host::run(5);
+	CHECK_EQ(host::reports.size(), 0);
 }
 
 TEST(switch_pro_calibration_survives_a_reboot)
