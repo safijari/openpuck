@@ -401,7 +401,7 @@ void hapticStabTask()
 	static unsigned long lastOn = 0, offAt = 0;
 	unsigned long now = millis();
 	// Buzz only slots whose controller is actually answering polls (same 300ms liveness the panel/0x79 use).
-	// The old 0xFF broadcast kept stuffing a powered-off controller's relay ring -- pure eviction churn plus
+	// The old 0xFF broadcast kept stuffing a powered-off controller's relay queue -- pure eviction churn plus
 	// wasted TX at a radio that can't hear it, right inside the power-off hang window (issue #72 repro).
 	auto enqLive = [&](const uint8_t *p) {
 		for (uint8_t s = 0; s < NSLOT; s++)

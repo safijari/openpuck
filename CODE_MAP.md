@@ -19,9 +19,9 @@ Three contexts matter for every piece of state below:
 | **usbd task** | TinyUSB "usbd" task, **high priority, ~800-byte stack** | All TinyUSB HID `set_report`/`get_report` callbacks, the custom XInput class-driver xfer callbacks, and (in the Adafruit core) HID `sendReport` queuing context. This is where host→device control transfers are decoded. **Stack is tiny — a `Serial.printf` here can overflow it (the suspected LOCKUP cause), which is why all per-report logging is `#if OPK_LOG` gated.** |
 | **ISR** | Hardware exception | `HardFault_Handler` (fault_diag.cpp). The RADIO is **polled, not interrupt-driven** — there is no radio ISR. |
 
-Key cross-task rule the code relies on: producers that touch the relay rings and the
-capture ring run under `__disable_irq()`/PRIMASK; the per-slot HID reply rings are
-single-producer (usbd) / single-consumer (loop) with `volatile` head/tail and no lock.
+Key cross-task rule the code relies on: anything passed between tasks as a sequence goes
+through an `EventQueue` (`event_queue.h`), whose every operation masks interrupts briefly,
+so any context may read or write it. The `OPK_LOG` capture ring masks them itself.
 
 ---
 
@@ -282,7 +282,7 @@ boot mouse for the right pad.
   `volatile`, but `itf`/`epIn`/`epOut` **not** volatile. usbd writes endpoint/rumble
   fields, loop reads them and touches the IN endpoint. No lock. `hapticSteamRumble`
   reached from **both** usbd (`xi_xfer`) and loop (`task`) — safety relies on the relay
-  ring's PRIMASK guard.
+  queue's lock.
 
 ---
 
@@ -304,7 +304,7 @@ JC_SETCB[s])`).
   **`hapticSteamRumble(lo,hi,bond)` from usbd**) and `jcSubcmd` (builds a 63-byte 0x21
   reply: BT pairing, device info, SPI read via `spiRead`, SPI write via `jcSpiWrite`,
   report-mode set). `jcSubcmd`'s local `p[63]` plus `jcInputPrefix`/`spiRead` is the
-  heaviest stack user on the 800-byte stack. `jcEnq` (usbd) is the **ring producer**.
+  heaviest stack user on the 800-byte stack. `jcEnq` (usbd) **fills the reply queue**.
   `jcSpiWrite` is **RAM-only** (writes `g_userCal[slot][]`, sets a dirty flag) —
   deliberately no flash I/O in the callback.
 - **loop-task code**: `beginPool` (LittleFS loads, descriptor setup), `task()` —
@@ -312,12 +312,12 @@ JC_SETCB[s])`).
   per slot via `sendReport(rid, data, 63)`, else rate-gated `switchProBuild(slot, p[63])`
   + `sendReport(0x30, p, 63)`.
 - **Buffers**: `JC_REPLEN = 63` (all input/reply reports are 63 payload bytes);
-  reply ring `g_jcQ[NSLOT][8]` of `{rid, data[63]}`; `g_userCal[NSLOT][0x100]`;
+  reply queue `g_jcQ[NSLOT]`, 7 entries of `{rid, data[63]}`; `g_userCal[NSLOT][0x100]`;
   `g_spiStickCal[18]`; `g_jcMac[NSLOT][6]`; config file `b[2]` (`swprocfg.bin` v2 =
   `[ver][g_swGyroLegacy]`; the report rate is fixed at `USB_STREAM_MS`).
 - **Cross-task shared data**:
-  - Reply ring `g_jcQ` / `g_jcQh` / `g_jcQt` — SPSC (usbd produces, loop consumes);
-    head/tail `volatile`, ring body **not** volatile.
+  - Reply queue `g_jcQ` — `EventQueue`, drop-newest (usbd writes, loop reads;
+    `mountSlots` clears it from the loop).
   - `g_swProReportMode[]` — written usbd (`jcSubcmd`) + loop (`mountSlots`), read loop;
     **not volatile**.
   - `g_userCal[][]` + `g_userCalDirty`/`g_userCalDirtyMs` — `g_userCal` written/read in
@@ -398,18 +398,19 @@ Reads `g_qamMap`/`g_abSwap`/`g_back[]`. Pure transforms, no buffers beyond calle
 
 ## 11. Haptics & host→controller relay — `haptics.cpp` / `haptics.h`
 
-**The central cross-task data structure: the relay rings.**
+**The central cross-task data structure: the relay queues.**
 
-- **`g_rq[NSLOT][RELAY_QLEN]`** (`RELAY_QLEN = 32`), `struct RelayMsg { uint8_t rid, len;
-  uint8_t data[RELAY_MAXP=60]; }`, with **`volatile g_rqHead[NSLOT]` / `g_rqTail[NSLOT]`**.
-  One ring per bond slot. **Multi-producer** (usbd-task HID callbacks: puck_hid
+- **`g_rq[NSLOT]`**, one `EventQueue` per bond slot: 31 entries, drop-oldest, of
+  `struct RelayMsg { uint8_t rid, len; bool isHaptic; uint8_t data[RELAY_MAXP=60];
+  bool expectReply; }`. **Multiple writers** (usbd-task HID callbacks: puck_hid
   `handleSet`, the mode rumble callbacks; plus loop-context console/test injectors),
-  **single-consumer** per slot (`rfConnFlushRelay` on that slot's poll turn, loop task).
-- **`relayEnqueue(rid, payload, plen, slot)`**: producers serialize under
-  `__get_PRIMASK()` / `__disable_irq()` / `__set_PRIMASK`. `slot==0xFF` broadcasts to all
-  rings. Full ring → evict the **oldest** (keeps the most recent meaningful frame).
+  **one reader** per slot (`rfConnFlushRelay` on that slot's poll turn, loop task).
+- **`relayEnqueue(rid, payload, plen, isHaptic, slot, expectReply)`**: `slot==0xFF`
+  broadcasts to every bonded slot, locking each queue in turn. Full queue → evict the
+  **oldest** (keeps the most recent meaningful frame).
+- **`eventQueueFault()`** counts corruption found in *any* `EventQueue` in `g_ringFault`.
 - **`rfConnFlushRelay(ch, s1)`** (loop, from `rfConnStep`): drains **one** entry from
-  `g_curSlot`'s ring, frames it as an E3 sub-TLV (type-01 form for 0x9F/LED-0x2D,
+  `g_curSlot`'s queue, frames it as an E3 sub-TLV (type-01 form for 0x9F/LED-0x2D,
   legacy type-05 otherwise), `hapLogAdd(0xFE,…)`, TXes via `rfConnTx(…, 80)` (no-ACK).
 - **`rfConnQueueHapticRelay()`** (loop): injects test/stop haptics only on an idle cycle.
 
@@ -427,13 +428,13 @@ Reads `g_qamMap`/`g_abSwap`/`g_back[]`. Pure transforms, no buffers beyond calle
 - `haptic82Blocked`/`hapticLinkUp`/`hapticRelaySlotOk` — link-up + block gates (read
   `g_connReplyMs`, `g_slot`).
 - `hapticOnReconnect(slot)` — arms the per-slot block + schedules `g_reinitLeft` re-init
-  shots; `hapticCancelPendingOn` voids queued ON entries under PRIMASK.
+  shots; `hapticCancelPendingOn` voids queued ON entries in place (`forEach`).
 - `hapticReinit(slot)` — enqueues the captured 0x81/0x87 settings re-init sequence.
 - **`hapticTask()`** (loop): per-slot link-edge detect → `hapticOnReconnect`; fires
   scheduled re-init; **autonomous controller power-off on a persisted USB suspend**
   (`SUSPEND_OFF_MS = 4000` ms, VBUS-gated) → `hapticSendShutdown`; stuck-rumble watchdog
   (2.5 s); idle-clear re-init.
-- **`hapInit()`** resets all rings/flags at boot.
+- **`hapticInit()`** resets all queues/flags at boot.
 
 ### Diagnostic capture ring (`#if OPK_LOG` only)
 - `g_hapLog[HAPLOG_N=4096]` of `{ms, slot, rid, n, b[16]}` (~80 KB). `hapLogAdd` written
@@ -444,6 +445,18 @@ Reads `g_qamMap`/`g_abSwap`/`g_back[]`. Pure transforms, no buffers beyond calle
 ---
 
 ## 12. USB infrastructure
+
+### `event_queue.h` — the queue between the loop and the usbd task
+- `EventQueue<T, Capacity, WhenFull>`: fixed capacity (all entries usable), no allocation.
+  `push` fills in place, `pop` copies out, `peek` + `commit(ticket)` keep an entry until it
+  has been used, `forEach` edits in place. Tests: `tests/host/test_event_queue.cpp`.
+- All locking is in `IrqLock`, which masks interrupts. A multicore port adds its spinlock
+  there; the comment on it has the rules that keep this possible.
+- Corrupted indices empty the queue and call `eventQueueFault()`.
+
+### `usb_tx.cpp` / `usb_tx.h` — outbound HID reports
+- `usbTxHid()` (any context) queues a report; `usbTxPump()` (loop) sends at most one per
+  destination per pass. One 3-entry drop-oldest `EventQueue` per HID interface.
 
 ### `usb_mount.cpp` / `usb_mount.h` — dynamic re-enumeration watcher (loop task)
 - **`g_usbMountCount`**, **`g_usbToBond[NSLOT]`** (usbSlot→bond, -1 unused),
@@ -540,7 +553,10 @@ State touched by **both** the loop task and the usbd task (the synchronization-c
 
 | State | Writer(s) | Reader(s) | Synchronization |
 |---|---|---|---|
-| **`g_rq[NSLOT][32]` relay rings** + `g_rqHead/Tail` (haptics) | usbd HID callbacks (`handleSet`, mode rumble cbs) + loop (console/test/`hapticTask`) | loop `rfConnFlushRelay` | **Producers under PRIMASK**; `volatile` head/tail; ring body not volatile; SPSC-drain per slot |
+| **`g_rq[NSLOT]` relay queues** (haptics) | usbd HID callbacks (`handleSet`, mode rumble cbs) + loop (console/test/`hapticTask`) | loop `rfConnFlushRelay` | `EventQueue`: 31 entries, drop oldest |
+| **`g_chan[].queue`** (usb_tx, one per HID interface) | loop via `usbTxHid` (usbd would also be safe) | loop `usbTxDrain` | `EventQueue`: 3 entries, drop oldest; channel claim under `IrqLock` |
+| **`g_fc`** (puck_hid, command log) | usbd `handleSet`/`handleGet` | loop `puckCmdLogDrain` | `EventQueue`: 31 entries, drop newest |
+| **`g_ringFault`** (haptics) | any context, via `eventQueueFault` | loop webusb/fault_diag | written under the queue lock; `volatile` |
 | **`g_slot[NSLOT].rec/used/resp`** (bonds) | usbd `handleSet` (0xA2 / reply staging) + loop (`loadBonds`) | loop RF/webusb/console, usbd `handleGet` | `resp` is same-task (usbd); `g_dirty` (`volatile`) defers the flash write to loop |
 | **`g_dirty`** | usbd `handleSet` | loop `loop()` → `saveBonds` | `volatile` flag |
 | **`g_padStick[2]`** (config, trackpad→stick live mirror) | loop `applyActiveType()` (boot + WebUSB setter) | loop mode builders via `slotSticks`; **usbd `jcInputPrefix` (switch pro)** | none; plain `uint8_t` byte writes, worst case one stale frame (same shape as `g_abSwap`/`g_back[]`) |
@@ -548,7 +564,7 @@ State touched by **both** the loop task and the usbd task (the synchronization-c
 | **`g_connReplyMs[NSLOT]`** | loop `rf_link` | loop puck_hid/usb_mount/haptics/webusb; usbd haptic gates | none (plain `unsigned long`) |
 | **`g_battery/g_batteryState/g_linkRssi[NSLOT]`** | loop `rf_link` | loop puck_hid `task`/webusb | declared `volatile` |
 | **`g_usbToBond[NSLOT]`** (usb_mount) | loop `usbMountTask`/`commitOrder` | **usbd rumble callbacks** (ps5/hidgyro/xinput) + loop modes | none; bounds-checked; non-atomic rewrite just before re-attach |
-| **`g_jcQ`/`g_jcQh`/`g_jcQt`** (switch pro reply ring) | usbd `jcEnq` | loop `task()` | `volatile` head/tail, SPSC; body not volatile |
+| **`g_jcQ[NSLOT]`** (switch pro replies) | usbd `jcEnq`; loop `mountSlots` clears | loop `task()` | `EventQueue`: 7 entries, drop newest |
 | **`g_userCal[NSLOT][0x100]`** + dirty flags (switch pro) | usbd `jcSpiWrite` | usbd `spiRead`, loop `saveUserCal` | only dirty flag/ts `volatile`; `g_userCal` itself unguarded (loop save can race usbd write) |
 | **`g_xiSlot[NSLOT]`** (xinput) | usbd class driver (eps, rumble) | loop `xinputSend`/`task` | `inUse`/`rumble*` `volatile`; `itf`/`epIn`/`epOut` not volatile; no lock |
 | **`g_swProReportMode[NSLOT]`** | usbd `jcSubcmd` + loop `mountSlots` | loop `task` | **not volatile** |
@@ -558,4 +574,4 @@ State touched by **both** the loop task and the usbd task (the synchronization-c
 
 **`hapticSteamRumble()` is the one app function legitimately entered from the usbd task**
 (via the ps5/hidgyro/xinput/switch-pro rumble callbacks) as well as the loop task; its
-safety rests entirely on `relayEnqueue`'s PRIMASK guard.
+safety rests entirely on the relay queue's lock.

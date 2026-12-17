@@ -511,7 +511,7 @@ static void handleSet(int slot, uint8_t rid, hid_report_type_t type,
 				memcpy(S.rec, pl, 24);
 				S.used = true;
 				// Fresh bond into this slot: drop anything queued while it was empty (an
-				// unbonded slot's ring is never flushed, so a stale frame -- e.g. the "off!"
+				// unbonded slot's queue is never flushed, so a stale frame -- e.g. the "off!"
 				// from a host-suspend broadcast -- would land on the new controller).
 				if (!wasUsed)
 					relayClearSlot((uint8_t)slot);
@@ -759,12 +759,12 @@ void SteamPuckController::onReport45(int slot, const uint8_t *rep, bool fresh,
 		// only FRESH reports: the real puck dedupes, so stale repeats make Steam's velocity/smoothing
 		// stair-step. g_fwdNewOnly toggles for A/B.
 		//
-		// Do NOT gate on hid[slot].ready() here: usbTxHid enqueues into a ring buffer (drop-oldest)
+		// Do NOT gate on hid[slot].ready() here: usbTxHid enqueues into a queue (drop-oldest)
 		// that exists precisely to hold a report while the endpoint is briefly busy -- usbTxDrain
 		// sends it the instant the host next polls. Gating on ready() at enqueue time DROPPED every
 		// fresh report that landed while the endpoint was busy (~1 ms after each send), which at
 		// 300+ captured reports/s silently discarded ~a third of them (measured: RF new/s ~313 but
-		// host delivered ~180). Always enqueue; the ring paces delivery to the host without loss.
+		// host delivered ~180). Always enqueue; the queue paces delivery to the host without loss.
 		bool send = (fresh || !g_fwdNewOnly);
 		// Content dedup: the counter byte (rep[1]) free-runs, so drop a report whose body AFTER the
 		// counter is byte-identical to the last one forwarded on this slot -- a true repeat (same

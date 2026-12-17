@@ -58,10 +58,8 @@ void usbTxHid(Adafruit_USBD_HID *hid, uint8_t rid, const void *data,
 }
 
 // Send at most one ready report per destination per call. After a send the endpoint stays busy until the host
-// polls it, so the next report for that destination goes out from tud_hid_report_complete_cb (the instant the
-// host reads it) -- that chaining is what paces each stream to the host's poll rate. The usbtx task calls this
-// too, to kick a stream that's idle (no completion pending) and to keep non-busy destinations moving. A busy
-// destination is simply skipped; it does not hold up the others.
+// polls it, which is what paces each stream to the host's poll rate. A busy destination is simply skipped; it
+// does not hold up the others.
 void usbTxDrain(void)
 {
 	// Re-entrancy guard (defensive): usbTxPump only calls this from loop(), but sendReport below can yield,

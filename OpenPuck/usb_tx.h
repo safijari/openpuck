@@ -1,4 +1,4 @@
-// usb_tx.h -- marshal device->host HID reports onto the TinyUSB "usbd" task.
+// usb_tx.h -- queue device->host HID reports and send them from one place in loop().
 //
 // THE PROBLEM this fixes (see ARCHITECTURE / the usbd-queue-deadlock notes): TinyUSB's tud_task() runs in a
 // dedicated high-priority "usbd" FreeRTOS task, but this firmware historically called hid.sendReport() (i.e.
@@ -7,20 +7,19 @@
 // osal_queue_send on the device event queue. Under a comms burst the queue saturates, the loop task blocks
 // there, stops feeding the ~8 s watchdog, and the MCU resets (the controller "disconnects").
 //
-// THE FIX: loop-context code never calls tud_* directly. It enqueues the report here (non-blocking, ISR/PRIMASK
-// safe), and the actual sendReport() happens from tud_sof_cb() -- which TinyUSB dispatches ON THE usbd TASK
-// once per USB frame (~1 ms). Every tud_* call is therefore back in the single context TinyUSB expects, so the
-// blocking-defer path can never stall the loop. Reports are keyed by their Adafruit_USBD_HID* (NOT the HID
+// THE FIX: senders enqueue the report here (non-blocking, safe from any context), and the actual sendReport()
+// happens in usbTxPump(), once per loop() pass. usb_tx.cpp explains why sends stay in loop() and how a deep
+// event queue keeps the blocking-defer path from stalling it. Reports are keyed by their Adafruit_USBD_HID* (NOT the HID
 // instance index, which is mode-dependent and fragile -- see the "HID instance order vs dynamic mount" note).
 #pragma once
 #include <stdint.h>
 
 class Adafruit_USBD_HID;
 
-// Queue one HID report for `hid` to be sent from the usbd task. Safe from any context (loop or usbd). The
+// Queue one HID report for `hid`, to be sent by usbTxPump(). Safe from any context (loop or usbd). The
 // payload is copied, so the caller's buffer can be reused immediately (tud_hid_*_report copies into the
 // endpoint buffer too, so this preserves the original fire-and-forget semantics). Never blocks: if that
-// destination's ring is full the oldest queued report is dropped (same policy as the haptic relay ring) --
+// destination's queue is full the oldest queued report is dropped (same policy as the haptic relay queue) --
 // for a 250 Hz gamepad stream the newest state is what matters. `len` is clamped to the 64 B report ceiling.
 void usbTxHid(Adafruit_USBD_HID *hid, uint8_t rid, const void *data,
 	      uint16_t len);
@@ -28,7 +27,7 @@ void usbTxHid(Adafruit_USBD_HID *hid, uint8_t rid, const void *data,
 // Kept for call-site stability; no longer does anything (the drain runs from loop() via usbTxPump). Call once.
 void usbTxBegin(void);
 
-// Drain all pending sends (HID rings + registered non-HID drains). MUST be called from loop() once per
+// Drain all pending sends (HID queues + registered non-HID drains). MUST be called from loop() once per
 // iteration -- sends run in loop() context, sequentially with the RF poll, so they never interrupt its
 // timing-critical RX windows (which is what off-loop drain contexts did, dropping controllers).
 void usbTxPump(void);
