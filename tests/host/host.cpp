@@ -1,4 +1,5 @@
 #include "host.h"
+#include <littlefs/lfs_util.h>
 #include <flash_store.h>
 #include <flash/flash_nrf5x.h>
 #include <algorithm>
@@ -124,6 +125,18 @@ unsigned long micros()
 void delay(uint32_t ms)
 {
 	nowMs += ms;
+}
+
+// ---- LittleFS CRC ----
+
+void lfs_crc(uint32_t *crc, const void *buffer, size_t size)
+{
+	const uint8_t *p = (const uint8_t *)buffer;
+	while (size--) {
+		*crc ^= *p++;
+		for (int i = 0; i < 8; i++)
+			*crc = (*crc >> 1) ^ (0xEDB88320u & -(*crc & 1));
+	}
 }
 
 // ---- resets ----

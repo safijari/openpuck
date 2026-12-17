@@ -266,6 +266,12 @@ TEST(damaged_calibration_is_restored)
 	CHECK(InternalFS.files.at("/swimucal0.bin") == good);
 }
 
+TEST(store_crc_is_standard_crc32)
+{
+	CHECK_EQ(storeCrc32("123456789", 9), 0xCBF43926u);
+	CHECK_EQ(storeCrc32("56789", 5, storeCrc32("1234", 4)), 0xCBF43926u);
+}
+
 TEST(partly_written_config_is_restored)
 {
 	g_persistMode = true;

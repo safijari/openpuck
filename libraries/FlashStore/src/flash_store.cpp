@@ -3,6 +3,7 @@
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
 #include <flash/flash_nrf5x.h>
+#include <littlefs/lfs_util.h>
 #include <string.h>
 using namespace Adafruit_LittleFS_Namespace;
 
@@ -12,13 +13,8 @@ using namespace Adafruit_LittleFS_Namespace;
 
 uint32_t storeCrc32(const void *data, size_t len, uint32_t crc)
 {
-	const uint8_t *p = (const uint8_t *)data;
 	crc = ~crc;
-	while (len--) {
-		crc ^= *p++;
-		for (int i = 0; i < 8; i++)
-			crc = (crc >> 1) ^ (0xEDB88320u & -(crc & 1));
-	}
+	lfs_crc(&crc, data, len);
 	return ~crc;
 }
 
