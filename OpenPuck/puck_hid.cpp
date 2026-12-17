@@ -315,7 +315,9 @@ static void handleSet(int slot, uint8_t rid, hid_report_type_t type,
 	// Disable lizard if requested by host.
 	if (cmd == IBEX_CMD_SET_SETTINGS_VALUES) {
 		// Host sent a settings write. Check if this is a write with the lizard suppression tag.
-		for (int off = 0; off <= len; off += 3) {
+		// `len` is the host's claim; only `pln` payload bytes actually arrived.
+		uint16_t avail = len < pln ? len : pln;
+		for (uint16_t off = 0; off + 3 <= avail; off += 3) {
 			uint8_t settings_key = pl[off];
 			uint16_t settings_val = pl[off + 1] + 256 * pl[off + 2];
 			if (settings_key == SETTING_LIZARD_MODE &&
