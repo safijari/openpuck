@@ -31,10 +31,12 @@ SOURCES = (
     "mode_sinput.cpp",
     "mode_switch_hori.cpp",
     "mode_switch_pro.cpp",
+    "mode_xbox_og.cpp",
     "puck_hid.cpp",
     "triton.cpp",
     "usb_mount.cpp",
     "usb_tx.cpp",
+    "webusb_config.cpp",
 )
 
 # A hung test would otherwise stall CI until the job limit.

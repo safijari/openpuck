@@ -63,11 +63,27 @@ extern std::vector<Relay> relays;
 extern std::string serialOut;
 extern int serialSpace;
 
+// The WebUSB panel. Nothing leaves the firmware's transmit FIFO until the panel
+// reads it, so a test that stops reading is a panel that stopped reading.
+extern bool panelConnected;
+void panelSend(const Bytes &command);
+Bytes panelRead(size_t max = SIZE_MAX);
+
+// A raw (non-HID) endpoint. A transfer the firmware started stays `busy` until
+// the test completes it through the class driver's xfer_cb.
+struct Endpoint {
+	bool opened, busy, claimed;
+	uint8_t *buffer;
+	uint16_t length;
+};
+extern Endpoint endpoints[256];
+
 struct UsbState {
 	uint16_t vid, pid;
 	std::string manufacturer, product;
 	std::vector<Adafruit_USBD_Interface *> interfaces;
 	unsigned enumerations;
+	bool unmounted, suspended;
 };
 extern UsbState usb;
 

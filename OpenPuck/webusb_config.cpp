@@ -66,6 +66,7 @@ static void fwupAckPost(uint8_t status)
 
 static bool boardCommand(uint8_t op)
 {
+	(void)op;
 #if !OPK_HAS_ADAFRUIT_DFU
 	// The factory Open DFU bootloader uses a different settings page.
 	// 0x25 (full board wipe) is rejected for the same reason AND because its recovery story doesn't exist
@@ -1369,7 +1370,7 @@ void webusbPoll()
 
 				// Used to be g_landAll87, now g_isMachineInternal. Persisted to blob p[181].
 				case 29:
-					g_isMachineInternal = v ? 0xEE : 0;
+					g_isMachineInternal = v != 0;
 					break;
 				}
 				if (persist)

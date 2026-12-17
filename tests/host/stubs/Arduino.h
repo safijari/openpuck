@@ -6,6 +6,10 @@
 extern "C" {
 unsigned long millis();
 unsigned long micros();
+void delay(uint32_t ms);
+void NVIC_SystemReset();
+void enterSerialDfu();
+void enterUf2Dfu();
 uint32_t __get_PRIMASK();
 void __disable_irq();
 void __set_PRIMASK(uint32_t mask);

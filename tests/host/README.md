@@ -21,8 +21,10 @@ and links them with a simulated board:
   shares them.
 - `host.cpp` implements the board: a clock that only moves when told to, an
   in-memory filesystem, and recorders for USB reports and RF relays.
-  It also replaces the modules that need the radio or RTOS (`rf_link`,
-  `identity`, `fault_diag`).
+  It also plays the WebUSB panel and raw (non-HID) endpoints, and replaces the
+  modules that need the radio or RTOS (`rf_link`, `identity`, `fault_diag`).
+- `fake_status.cpp` holds inert stand-ins for what the WebUSB panel only reports
+  or triggers.
 
 Every test runs in its own process, so `static` state inside the firmware starts
 fresh each time.
@@ -43,6 +45,9 @@ TEST(dualsense_cross_button)
 ```
 
 To act as the USB host, call `host::hidAt(0).hostSet(...)` or `hostGet(...)`.
+To act as the WebUSB panel, set `host::panelConnected` and call
+`host::panelSend({...})` and `host::panelRead()`. A write that would not fit the
+transmit FIFO fails the test, because on the board it can hang the loop.
 To start from existing flash contents, fill `InternalFS.files` before booting.
 
 To cover another production file, add it to `SOURCES` in `tools/test-host.py`
