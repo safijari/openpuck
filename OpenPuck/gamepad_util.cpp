@@ -273,11 +273,12 @@ static void psOrBackCode(uint32_t *b, uint8_t c)
 	case 8:
 		*b |= TB_R3;
 		break;
+	// Back / Start: the TB_ names are reversed (see triton.h)
 	case 9:
-		*b |= TB_VIEW;
+		*b |= TB_MENU;
 		break;
 	case 10:
-		*b |= TB_MENU;
+		*b |= TB_VIEW;
 		break;
 	case 11:
 		*b |= TB_STEAM;

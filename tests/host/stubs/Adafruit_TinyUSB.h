@@ -1,9 +1,14 @@
 #pragma once
+#include <Arduino.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <class/hid/hid.h>
 
 #define CFG_TUD_MEM_ALIGN __attribute__((aligned(4)))
 #define CFG_TUSB_DEBUG 0
+
+// Must match the Makefile's CFG_TUD_HID: modes size their slot pools from it.
+#define CFG_TUD_HID 6
 
 enum xfer_result_t {
 	XFER_RESULT_SUCCESS,
@@ -71,6 +76,35 @@ class Adafruit_USBD_Interface {
 	virtual uint16_t getInterfaceDescriptor(uint8_t itfnum, uint8_t *buf,
 						uint16_t bufsize) = 0;
 	void setStringDescriptor(const char *str);
+};
+
+// Records what a mode registers so a test can play the USB host against it.
+class Adafruit_USBD_HID : public Adafruit_USBD_Interface {
+    public:
+	typedef uint16_t (*get_report_callback_t)(uint8_t rid,
+						  hid_report_type_t type,
+						  uint8_t *buf, uint16_t len);
+	typedef void (*set_report_callback_t)(uint8_t rid,
+					      hid_report_type_t type,
+					      uint8_t const *buf, uint16_t len);
+
+	void setPollInterval(uint8_t ms);
+	void setReportDescriptor(uint8_t const *desc, uint16_t len);
+	void setReportCallback(get_report_callback_t get,
+			       set_report_callback_t set);
+	void enableOutEndpoint(bool enable);
+	bool begin();
+	bool ready();
+	uint16_t getInterfaceDescriptor(uint8_t itfnum, uint8_t *buf,
+					uint16_t bufsize) override;
+
+	get_report_callback_t hostGet = nullptr;
+	set_report_callback_t hostSet = nullptr;
+	uint8_t const *descriptor = nullptr;
+	uint16_t descriptorLen = 0;
+	bool outEndpoint = false;
+	bool begun = false;
+	bool isReady = true;
 };
 
 class Adafruit_USBD_Device {

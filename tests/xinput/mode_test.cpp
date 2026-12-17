@@ -490,6 +490,19 @@ static void rfTests()
 	CHECK((padCoordinates ==
 	       std::array<int16_t, 4>{ 101, -102, 103, -104 }));
 	completeInput();
+	// QAM remapped to Back (9) and Start (10); byte 2 holds both buttons
+	Bytes qam(28);
+	qam[0] = 0x45;
+	qam[2] = TB_QAM;
+	const uint8_t remaps[][2] = { { 9, 0x20 }, { 10, 0x10 } };
+	for (auto &remap : remaps) {
+		g_qamMap = remap[0];
+		g_xboxCtl.onReport45(1, qam.data(), true, 26);
+		drain();
+		CHECK(reports.back()[2] == remap[1]);
+		completeInput();
+	}
+	g_qamMap = 0;
 	CHECK(additions == 1 && registrations == 1 && opened.size() == 2);
 	puts("PASS actual mode: bodyTlen 0..25, exact 26-byte body, RF selection, "
 	     "synthetic neutral, disconnect and replacement without enumeration");
