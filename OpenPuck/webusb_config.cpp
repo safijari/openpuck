@@ -1136,8 +1136,9 @@ void webusbPoll()
 			} else if (op == 0x02) {
 				uint8_t f = buf[1], v = buf[2];
 
-				// every settable field persists (poll rate is no longer settable)
-				bool persist = true;
+				// Fields 10..15 are runtime-only tunables with no place in cfg.bin, so saving
+				// would rewrite the same file: a loop() stall and flash wear for nothing.
+				bool persist = f < 10 || f > 15;
 				// RF controls (97..101) use the dedicated 0xAD reply only. Scheduling
 				// the generic 0xA5 blob as well lets the SOF drain expose either frame
 				// first and phase-shifts the browser's shared bulk-IN stream.
