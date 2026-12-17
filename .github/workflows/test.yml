@@ -1,0 +1,25 @@
+name: Test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Run native firmware tests
+        # Both compilers: their warnings and undefined-behavior checks differ,
+        # and contributors on macOS build with clang.
+        run: |
+          make test
+          CC=clang CXX=clang++ make test

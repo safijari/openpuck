@@ -1,0 +1,388 @@
+#include "host.h"
+#include <Arduino.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include "fault_diag.h"
+#include "haptics.h"
+#include "identity.h"
+#include "rf_link.h"
+#include "usb_mount.h"
+#include "usb_tx.h"
+
+// ---- test registry and assertions ----
+
+struct TestCase {
+	const char *name;
+	void (*fn)();
+};
+
+// Function-local so registration works whatever order the linker runs the
+// static initializers in.
+static std::vector<TestCase> &tests()
+{
+	static std::vector<TestCase> all;
+	return all;
+}
+
+host::Registration::Registration(const char *name, void (*fn)())
+{
+	tests().push_back({ name, fn });
+}
+
+static void fail(const char *expr, const char *file, int line)
+{
+	fprintf(stderr, "%s:%d: CHECK failed: %s\n", file, line, expr);
+}
+
+void host::check(bool ok, const char *expr, const char *file, int line)
+{
+	if (ok)
+		return;
+	fail(expr, file, line);
+	exit(1);
+}
+
+void host::checkEq(long long actual, long long expected, const char *expr,
+		   const char *file, int line)
+{
+	if (actual == expected)
+		return;
+	fail(expr, file, line);
+	fprintf(stderr, "  actual   %lld (0x%llx)\n  expected %lld (0x%llx)\n",
+		actual, actual, expected, expected);
+	exit(1);
+}
+
+static void dump(const char *label, const host::Bytes &data)
+{
+	fprintf(stderr, "  %s", label);
+	for (uint8_t byte : data)
+		fprintf(stderr, " %02x", byte);
+	fprintf(stderr, "\n");
+}
+
+void host::checkBytes(const Bytes &actual, const Bytes &expected,
+		      const char *expr, const char *file, int line)
+{
+	if (actual == expected)
+		return;
+	fail(expr, file, line);
+	dump("actual  ", actual);
+	dump("expected", expected);
+	exit(1);
+}
+
+int main(int argc, char **argv)
+{
+	if (argc != 2) {
+		fprintf(stderr, "usage: %s --list | <test>\n", argv[0]);
+		return 2;
+	}
+	bool list = !strcmp(argv[1], "--list");
+	for (const TestCase &test : tests()) {
+		if (list) {
+			puts(test.name);
+		} else if (!strcmp(test.name, argv[1])) {
+			test.fn();
+			return 0;
+		}
+	}
+	if (list)
+		return 0;
+	fprintf(stderr, "no such test: %s\n", argv[1]);
+	return 2;
+}
+
+// ---- clock ----
+
+// Nonzero start: the firmware reads a zero g_connReplyMs as "never replied".
+static unsigned long nowMs = 1000;
+
+unsigned long millis()
+{
+	return nowMs;
+}
+
+unsigned long micros()
+{
+	return nowMs * 1000;
+}
+
+// ---- flash ----
+
+Adafruit_LittleFS InternalFS;
+
+bool Adafruit_LittleFS::begin()
+{
+	return true;
+}
+
+bool Adafruit_LittleFS::format()
+{
+	files.clear();
+	return true;
+}
+
+bool Adafruit_LittleFS::remove(char const *path)
+{
+	return files.erase(path) != 0;
+}
+
+namespace Adafruit_LittleFS_Namespace
+{
+File::File(Adafruit_LittleFS &fs)
+	: _fs(fs)
+{
+}
+
+bool File::open(char const *path, uint8_t mode)
+{
+	_open = false;
+	_writable = mode == FILE_O_WRITE;
+	if (!_writable && !_fs.files.count(path))
+		return false;
+	_path = path;
+	// The real FILE_O_WRITE appends, so a save that forgets to remove the
+	// old file first must fail here too.
+	_pos = _writable ? _fs.files[path].size() : 0;
+	_open = true;
+	return true;
+}
+
+size_t File::write(uint8_t const *buf, size_t len)
+{
+	if (!_open || !_writable)
+		return 0;
+	std::vector<uint8_t> &data = _fs.files[_path];
+	if (data.size() < _pos + len)
+		data.resize(_pos + len);
+	memcpy(data.data() + _pos, buf, len);
+	_pos += len;
+	return len;
+}
+
+int File::read(void *buf, uint16_t len)
+{
+	if (!_open)
+		return -1;
+	const std::vector<uint8_t> &data = _fs.files[_path];
+	size_t n = data.size() - _pos;
+	if (n > len)
+		n = len;
+	if (n)
+		memcpy(buf, data.data() + _pos, n);
+	_pos += n;
+	return (int)n;
+}
+
+void File::close()
+{
+	_open = false;
+}
+}
+
+// ---- USB device ----
+
+host::UsbState host::usb;
+std::vector<host::Report> host::reports;
+Adafruit_USBD_Device TinyUSBDevice;
+
+void Adafruit_USBD_Interface::setStringDescriptor(const char *)
+{
+}
+
+bool Adafruit_USBD_Device::addInterface(Adafruit_USBD_Interface &interface)
+{
+	host::usb.interfaces.push_back(&interface);
+	return true;
+}
+
+void Adafruit_USBD_Device::setID(uint16_t vendor, uint16_t product)
+{
+	host::usb.vid = vendor;
+	host::usb.pid = product;
+}
+
+void Adafruit_USBD_Device::setVersion(uint16_t)
+{
+}
+
+void Adafruit_USBD_Device::setDeviceVersion(uint16_t)
+{
+}
+
+void Adafruit_USBD_Device::setManufacturerDescriptor(const char *str)
+{
+	host::usb.manufacturer = str;
+}
+
+void Adafruit_USBD_Device::setProductDescriptor(const char *str)
+{
+	host::usb.product = str;
+}
+
+void Adafruit_USBD_HID::setPollInterval(uint8_t)
+{
+}
+
+void Adafruit_USBD_HID::setReportDescriptor(uint8_t const *desc, uint16_t len)
+{
+	descriptor = desc;
+	descriptorLen = len;
+}
+
+void Adafruit_USBD_HID::setReportCallback(get_report_callback_t get,
+					  set_report_callback_t set)
+{
+	hostGet = get;
+	hostSet = set;
+}
+
+void Adafruit_USBD_HID::enableOutEndpoint(bool enable)
+{
+	outEndpoint = enable;
+}
+
+bool Adafruit_USBD_HID::begin()
+{
+	begun = true;
+	return USBDevice.addInterface(*this);
+}
+
+bool Adafruit_USBD_HID::ready()
+{
+	return isReady;
+}
+
+uint16_t Adafruit_USBD_HID::getInterfaceDescriptor(uint8_t, uint8_t *, uint16_t)
+{
+	return 0;
+}
+
+void usbTxHid(Adafruit_USBD_HID *hid, uint8_t rid, const void *data,
+	      uint16_t len)
+{
+	const uint8_t *bytes = (const uint8_t *)data;
+	host::reports.push_back({ hid, rid, { bytes, bytes + len } });
+}
+
+host::Bytes host::lastReport(uint8_t rid)
+{
+	for (size_t i = reports.size(); i-- > 0;)
+		if (reports[i].rid == rid)
+			return reports[i].data;
+	fprintf(stderr, "no report with id 0x%02x was sent\n", rid);
+	exit(1);
+}
+
+int16_t host::s16(const Bytes &data, size_t offset)
+{
+	return (int16_t)(data.at(offset) | (data.at(offset + 1) << 8));
+}
+
+Adafruit_USBD_HID &host::hidAt(uint8_t u)
+{
+	return *static_cast<Adafruit_USBD_HID *>(usb.interfaces.at(u));
+}
+
+// ---- modules the harness replaces (RF, haptics, identity, diagnostics) ----
+
+std::vector<host::Rumble> host::rumbles;
+std::vector<host::Relay> host::relays;
+IController *g_active;
+char g_unit[16] = "FXB9960212345";
+volatile uint8_t g_battery[NSLOT];
+volatile uint8_t g_batteryState[NSLOT];
+const uint32_t g_rxWin = 1200;
+uint16_t g_rumbleScale = RUMBLE_SCALE_PCT;
+uint8_t g_rumbleStyle;
+uint8_t g_lizKeep = 1;
+uint8_t g_suspendOff = 1;
+
+bool hapticLinkUp(int slot)
+{
+	return slot >= 0 && slot < NSLOT && g_slot[slot].used &&
+	       millis() - g_connReplyMs[slot] < 300;
+}
+
+bool haptic82Blocked(int slot)
+{
+	return !hapticLinkUp(slot);
+}
+
+bool hapticSteamRumble(uint16_t low, uint16_t high, uint8_t slot)
+{
+	host::rumbles.push_back({ low, high, slot });
+	return true;
+}
+
+bool relayEnqueue(uint8_t rid, const uint8_t *payload, uint8_t len, bool,
+		  uint8_t slot, bool)
+{
+	host::relays.push_back({ rid, { payload, payload + len }, slot });
+	return true;
+}
+
+void faultDiagTrace(uint8_t, uint16_t)
+{
+}
+
+// Follows OpenPuck.ino, minus the fixed wake-mouse and WebUSB interfaces, so
+// usb.interfaces[u] is USB slot u.
+void usbReenumerate(uint8_t k)
+{
+	host::usb.interfaces.clear();
+	host::usb.enumerations++;
+	g_active->usbIdentity();
+	g_active->mountSlots(k);
+}
+
+// ---- simulated board ----
+
+static bool linked[NSLOT];
+
+static void pollControllers()
+{
+	for (int s = 0; s < NSLOT; s++)
+		if (linked[s])
+			g_connReplyMs[s] = nowMs;
+}
+
+void host::link(uint8_t slot)
+{
+	g_slot[slot].used = true;
+	linked[slot] = true;
+	pollControllers();
+}
+
+void host::unlink(uint8_t slot)
+{
+	linked[slot] = false;
+}
+
+void host::boot(IController &ctl, uint8_t mode)
+{
+	loadCfg();
+	g_usbMode = mode;
+	applyActiveType();
+	g_active = &ctl;
+	if (!ctl.dynamicMount()) {
+		ctl.begin();
+		return;
+	}
+	ctl.beginPool();
+	usbMountEnable(true, ctl.maxSlots());
+	usbMountRebuildMap();
+	usbReenumerate(g_usbMountCount);
+}
+
+void host::run(unsigned ms)
+{
+	while (ms--) {
+		nowMs++;
+		pollControllers();
+		usbMountTask();
+		g_active->task();
+	}
+}

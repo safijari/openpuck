@@ -58,7 +58,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="openpuck-xinput-") as name:
         build = Path(name)
         fixture_header(build / "fixtures.h")
-        includes = ["-I" + str(TESTS), "-I" + str(ROOT / "OpenPuck"),
+        includes = ["-I" + str(ROOT / "tests" / "host" / "stubs"), "-I" + str(ROOT / "OpenPuck"),
                     "-I" + str(build)]
         sources = [ROOT / "OpenPuck" / "src" / "libxsm3" / name for name in
                    ("excrypt_des.c", "excrypt_sha.c", "excrypt_parve.c",

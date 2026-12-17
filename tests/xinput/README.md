@@ -34,7 +34,7 @@ without patching or copying their implementations. Production local headers
 there is no shadow config or controller implementation.
 
 The SDK substitutes are `Adafruit_TinyUSB.h`, `Arduino.h`, and
-`device/usbd_pvt.h`. Linkage stubs supply configuration/bond globals, platform
+`device/usbd_pvt.h`, shared with the other native tests in `tests/host/stubs`. Linkage stubs supply configuration/bond globals, platform
 auth hooks, deterministic `xsm3_random_bytes`, clock/interrupt primitives,
 USB identity/interface allocation, endpoints, the TX drain registration, and
 the haptic sink. `padStickBlend` records its input coordinates but leaves
@@ -133,7 +133,3 @@ check is body + the standard nine-byte configuration header, not an
 Arduino-generated configuration. The string callback's full backing descriptor
 is checked, not an actual three-packet USB transaction. The endpoint model is
 synchronous and does not emulate USB DMA or RTOS concurrency.
-
-Only these tests and `tools/test-xinput.py` are owned by this change; Makefile,
-CI, and firmware sources are intentionally untouched. Handwritten C++ and the
-stub follow the repository's clang-format 18 style.

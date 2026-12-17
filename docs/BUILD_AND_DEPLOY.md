@@ -90,6 +90,7 @@ donor controller or added hardware.
 From the repository root, the non-hardware checks are:
 
 ```bash
+make test
 python3 tools/test-xinput.py --check-fixtures
 make check
 make build

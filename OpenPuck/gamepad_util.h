@@ -86,10 +86,11 @@ static inline uint32_t tritonFromCode(uint8_t c)
 		return TB_L3;
 	case 8:
 		return TB_R3;
+	// Back / Start: the TB_ names are reversed (see triton.h)
 	case 9:
-		return TB_VIEW;
+		return TB_MENU;
 	case 10:
-		return TB_QAM;
+		return TB_VIEW;
 	case 11:
 		return TB_STEAM;
 	case 12:
