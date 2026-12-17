@@ -21,6 +21,7 @@ SOURCES = (
     "bonds.cpp",
     "config.cpp",
     "gamepad_util.cpp",
+    "haptics.cpp",
     "lizard_map.cpp",
     "mode_dinput.cpp",
     "mode_hidgyro.cpp",
@@ -30,8 +31,10 @@ SOURCES = (
     "mode_sinput.cpp",
     "mode_switch_hori.cpp",
     "mode_switch_pro.cpp",
+    "puck_hid.cpp",
     "triton.cpp",
     "usb_mount.cpp",
+    "usb_tx.cpp",
 )
 
 # A hung test would otherwise stall CI until the job limit.

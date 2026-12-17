@@ -283,8 +283,8 @@ static void webusbSendBlob()
 	p[129] = faultDiagCurStage();
 	uint32_t sms = faultDiagStallMs();
 	p[130] = (uint8_t)(sms / 40 > 255 ? 255 : sms / 40);
-	// relay-ring fault count: non-zero = we caught+recovered a desynced/corrupt ring that would otherwise be an
-	// invisible IRQ-off watchdog hang. A climbing count points at the haptic relay path / memory corruption.
+	// queue fault count: non-zero = we caught+recovered a corrupt EventQueue that would otherwise be an
+	// invisible IRQ-off watchdog hang. A climbing count points at memory corruption.
 	p[131] = (uint8_t)g_ringFault;
 	p[132] = (uint8_t)(g_ringFault >> 8);
 	// PC/LR of the stuck code captured by the WDT pre-reset ISR on the last watchdog hang (0 = none captured =

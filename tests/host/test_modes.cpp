@@ -1,3 +1,4 @@
+#include "haptics.h"
 #include "host.h"
 #include "mode_dinput.h"
 #include "mode_hidgyro.h"
@@ -7,6 +8,7 @@
 #include "mode_switch_hori.h"
 #include "mode_switch_pro.h"
 #include "rf_link.h"
+#include "usb_mount.h"
 
 using host::Bytes;
 using host::lastReport;
@@ -168,21 +170,29 @@ TEST(dualsense_rumble_reaches_the_mapped_controller)
 {
 	host::link(2);
 	host::boot(g_ps5Ctl, MODE_PS5);
+	g_rumbleScale = 100;
+	// Let the link-up handling finish: it relays settings of its own
+	host::run(10);
+	host::relays.clear();
 	// Interrupt OUT: report id leads the data
 	const uint8_t out[] = { 0x02, 0x03, 0x00, 0x40, 0xFF };
+	const Bytes rumble = { 4, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0x40, 0x40, 0 };
 	host::hidAt(0).hostSet(0, HID_REPORT_TYPE_OUTPUT, out, sizeof out);
-	CHECK_EQ(host::rumbles.size(), 1);
-	CHECK_EQ(host::rumbles[0].slot, 2);
-	CHECK_EQ(host::rumbles[0].low, 0xFFFF);
-	CHECK_EQ(host::rumbles[0].high, 0x4040);
+	host::run(1);
+	CHECK_EQ(host::relays.size(), 1);
+	CHECK_EQ(host::relays[0].slot, 2);
+	CHECK_EQ(host::relays[0].rid, 0x80);
+	CHECK(host::relays[0].data == rumble);
 	// SET_REPORT on EP0: the stack already stripped the id
 	host::hidAt(0).hostSet(2, HID_REPORT_TYPE_OUTPUT, out + 1,
 			       sizeof out - 1);
-	CHECK_EQ(host::rumbles.size(), 2);
-	CHECK_EQ(host::rumbles[1].low, 0xFFFF);
+	host::run(1);
+	CHECK_EQ(host::relays.size(), 2);
+	CHECK(host::relays[1].data == rumble);
 	// Too short to hold both motors
 	host::hidAt(0).hostSet(0, HID_REPORT_TYPE_OUTPUT, out, 4);
-	CHECK_EQ(host::rumbles.size(), 2);
+	host::run(1);
+	CHECK_EQ(host::relays.size(), 2);
 }
 
 TEST(dualsense_controllers_have_distinct_macs)
@@ -307,6 +317,61 @@ TEST(switch_pro_waits_for_the_host_handshake)
 	CHECK_EQ(ack[13], 0x03);
 	host::run(8);
 	CHECK_EQ(lastReport(0x30).size(), 63);
+}
+
+// USB command 0x80: 0x01 asks for the MAC, 0x02 and 0x03 are echoed back
+static void switchProCommand(uint8_t command)
+{
+	const uint8_t out[] = { 0x80, command };
+	host::hidAt(0).hostSet(0, HID_REPORT_TYPE_OUTPUT, out, sizeof out);
+}
+
+TEST(switch_pro_replies_keep_order_one_per_pass)
+{
+	host::link(0);
+	host::boot(g_switchPro, MODE_SW_PRO);
+	// Enough rounds to reuse entries, which must not leak the longer MAC
+	// reply into a short one
+	for (int round = 0; round < 10; round++) {
+		host::reports.clear();
+		for (uint8_t command : { 1, 2, 3 })
+			switchProCommand(command);
+		CHECK_EQ(host::reports.size(), 0);
+		for (uint8_t command : { 1, 2, 3 }) {
+			host::run(1);
+			CHECK_EQ(host::reports.size(), command);
+			Bytes reply = lastReport(0x81);
+			CHECK_EQ(reply.size(), 63);
+			CHECK_EQ(reply[0], command);
+			if (command == 1)
+				continue;
+			Bytes echo(63);
+			echo[0] = command;
+			CHECK(reply == echo);
+		}
+	}
+}
+
+TEST(switch_pro_keeps_the_first_seven_replies)
+{
+	host::link(0);
+	host::boot(g_switchPro, MODE_SW_PRO);
+	switchProCommand(3);
+	for (int i = 0; i < 9; i++)
+		switchProCommand(2);
+	host::run(20);
+	CHECK_EQ(host::reports.size(), 7);
+	CHECK_EQ(host::reports[0].data[0], 3);
+}
+
+TEST(switch_pro_reenumeration_discards_replies)
+{
+	host::link(0);
+	host::boot(g_switchPro, MODE_SW_PRO);
+	switchProCommand(2);
+	usbReenumerate(1);
+	host::run(5);
+	CHECK_EQ(host::reports.size(), 0);
 }
 
 TEST(switch_pro_calibration_survives_a_reboot)

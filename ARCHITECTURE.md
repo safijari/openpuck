@@ -168,10 +168,10 @@ Full details are in `docs/PROTOCOL.md`; the register-level constants and their p
 - A **hardware watchdog** (~8 s, armed in `setup()`) resets the chip if `loop()` ever stops feeding it — so a
   hang re-enumerates USB and re-inits RF on its own without a physical replug.
 - USB HID report callbacks (`handleSet`/`handleGet` in `puck_hid`, `jcSet` in `mode_switch_pro`) run in **ISR
-  context**. They only stage data (into bond slots, the relay queue, or an SPSC reply ring); the actual
+  context**. They only stage data (into bond slots, the relay queue, or a reply queue); the actual
   `sendReport` happens later from `task()`/`loop()` where it's safe.
-- `volatile` marks state shared across the ISR/loop boundary (the relay queue, the Switch-Pro reply ring
-  indices, the rumble level).
+- Sequences shared across the ISR/loop boundary go through `EventQueue` (`event_queue.h`), which does its own
+  locking. `volatile` marks single shared values (flags, the rumble level).
 
 ## Persistence
 

@@ -1,5 +1,6 @@
 #include "host.h"
 #include <Arduino.h>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -7,8 +8,10 @@
 #include "haptics.h"
 #include "identity.h"
 #include "rf_link.h"
+#include "puck_hid.h"
 #include "usb_mount.h"
 #include "usb_tx.h"
+#include "wake_hid.h"
 
 // ---- test registry and assertions ----
 
@@ -107,6 +110,56 @@ unsigned long millis()
 unsigned long micros()
 {
 	return nowMs * 1000;
+}
+
+// ---- interrupt mask ----
+
+static uint32_t primask;
+
+uint32_t __get_PRIMASK()
+{
+	return primask;
+}
+
+void __disable_irq()
+{
+	primask = 1;
+}
+
+void __set_PRIMASK(uint32_t mask)
+{
+	primask = mask;
+}
+
+// ---- serial ----
+
+HostSerial Serial;
+std::string host::serialOut;
+int host::serialSpace = 256;
+
+int HostSerial::availableForWrite()
+{
+	return host::serialSpace;
+}
+
+size_t HostSerial::printf(const char *format, ...)
+{
+	char text[256];
+	va_list args;
+	va_start(args, format);
+	int length = vsnprintf(text, sizeof text, format, args);
+	va_end(args);
+	host::check(length >= 0 && length < (int)sizeof text,
+		    "Serial.printf fits", __FILE__, __LINE__);
+	host::serialOut += text;
+	return (size_t)length;
+}
+
+size_t HostSerial::println(const char *str)
+{
+	host::serialOut += str;
+	host::serialOut += "\n";
+	return strlen(str) + 1;
 }
 
 // ---- flash ----
@@ -222,6 +275,20 @@ void Adafruit_USBD_Device::setProductDescriptor(const char *str)
 	host::usb.product = str;
 }
 
+void Adafruit_USBD_Device::setSerialDescriptor(const char *)
+{
+}
+
+bool Adafruit_USBD_Device::mounted()
+{
+	return true;
+}
+
+bool Adafruit_USBD_Device::suspended()
+{
+	return false;
+}
+
 void Adafruit_USBD_HID::setPollInterval(uint8_t)
 {
 }
@@ -260,11 +327,29 @@ uint16_t Adafruit_USBD_HID::getInterfaceDescriptor(uint8_t, uint8_t *, uint16_t)
 	return 0;
 }
 
-void usbTxHid(Adafruit_USBD_HID *hid, uint8_t rid, const void *data,
-	      uint16_t len)
+bool Adafruit_USBD_HID::sendReport(uint8_t rid, void const *data, uint8_t len)
 {
+	// TinyUSB can block here, which must never happen with interrupts off
+	CHECK_EQ(__get_PRIMASK(), 0);
+	if (duringSend)
+		duringSend();
+	if (sendFails)
+		return false;
 	const uint8_t *bytes = (const uint8_t *)data;
-	host::reports.push_back({ hid, rid, { bytes, bytes + len } });
+	host::reports.push_back({ this, rid, { bytes, bytes + len } });
+	return true;
+}
+
+static UBaseType_t loopPriority = TASK_PRIO_LOW;
+
+UBaseType_t uxTaskPriorityGet(TaskHandle_t)
+{
+	return loopPriority;
+}
+
+void vTaskPrioritySet(TaskHandle_t, UBaseType_t priority)
+{
+	loopPriority = priority;
 }
 
 host::Bytes host::lastReport(uint8_t rid)
@@ -286,42 +371,59 @@ Adafruit_USBD_HID &host::hidAt(uint8_t u)
 	return *static_cast<Adafruit_USBD_HID *>(usb.interfaces.at(u));
 }
 
-// ---- modules the harness replaces (RF, haptics, identity, diagnostics) ----
+// ---- modules the harness replaces (RF, identity, diagnostics) ----
 
-std::vector<host::Rumble> host::rumbles;
 std::vector<host::Relay> host::relays;
 IController *g_active;
 char g_unit[16] = "FXB9960212345";
+char g_board[16] = "MXB9960212345";
+char g_usbSerial[18];
+extern const uint8_t ATTR83_MACHINE[25] = {};
+extern const uint8_t ATTR83_PUCK[25] = {};
 volatile uint8_t g_battery[NSLOT];
 volatile uint8_t g_batteryState[NSLOT];
+volatile uint8_t g_linkRssi[NSLOT];
 const uint32_t g_rxWin = 1200;
-uint16_t g_rumbleScale = RUMBLE_SCALE_PCT;
-uint8_t g_rumbleStyle;
-uint8_t g_lizKeep = 1;
-uint8_t g_suspendOff = 1;
+int g_curSlot;
+NRF_POWER_Type hostPower = { POWER_USBREGSTATUS_VBUSDETECT_Msk };
 
-bool hapticLinkUp(int slot)
+// Every frame sent here is a relay: the harness polls without transmitting.
+// Layouts: E3 [len] 05 [rid] [data], or E3 [len] 01 [rid] [n] [data] [trailer]
+uint8_t rfConnTx(uint8_t, uint8_t, const uint8_t *payload, uint8_t len,
+		 uint16_t)
 {
-	return slot >= 0 && slot < NSLOT && g_slot[slot].used &&
-	       millis() - g_connReplyMs[slot] < 300;
+	// The radio exchange takes hundreds of microseconds
+	CHECK_EQ(__get_PRIMASK(), 0);
+	host::Relay relay = { (uint8_t)g_curSlot, payload[3], {}, false };
+	if (payload[2] == 0x05) {
+		relay.data.assign(payload + 4, payload + len);
+	} else {
+		const uint8_t *data = payload + 5, *end = data + payload[4];
+		relay.data.assign(data, end);
+		relay.expectsReply = end != payload + len;
+	}
+	host::relays.push_back(relay);
+	return 0;
 }
 
-bool haptic82Blocked(int slot)
+bool rfChannelHandoffHostGrace(int)
 {
-	return !hapticLinkUp(slot);
+	return false;
 }
 
-bool hapticSteamRumble(uint16_t low, uint16_t high, uint8_t slot)
+bool wakeHidPresent()
 {
-	host::rumbles.push_back({ low, high, slot });
-	return true;
+	return false;
 }
 
-bool relayEnqueue(uint8_t rid, const uint8_t *payload, uint8_t len, bool,
-		  uint8_t slot, bool)
+bool wakeHidReady()
 {
-	host::relays.push_back({ rid, { payload, payload + len }, slot });
-	return true;
+	return false;
+}
+
+bool wakeHidMove(int8_t, int8_t)
+{
+	return false;
 }
 
 void faultDiagTrace(uint8_t, uint16_t)
@@ -347,6 +449,18 @@ static void pollControllers()
 	for (int s = 0; s < NSLOT; s++)
 		if (linked[s])
 			g_connReplyMs[s] = nowMs;
+}
+
+// One poll turn per bonded slot, as rf_link does each cycle.
+static void flushRelays()
+{
+	for (g_curSlot = 0; g_curSlot < NSLOT; g_curSlot++) {
+		if (!g_slot[g_curSlot].used)
+			continue;
+		rfConnQueueHapticRelay();
+		rfConnFlushRelay(0, 0);
+	}
+	g_curSlot = 0;
 }
 
 void host::link(uint8_t slot)
@@ -384,5 +498,9 @@ void host::run(unsigned ms)
 		pollControllers();
 		usbMountTask();
 		g_active->task();
+		flushRelays();
+		hapticTask();
+		usbTxPump();
+		puckCmdLogDrain();
 	}
 }

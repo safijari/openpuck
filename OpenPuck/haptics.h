@@ -4,9 +4,8 @@
 // a SET sub-TLV inside the E3 poll. We do the same: handleSet()/the console enqueue with relayEnqueue(), and
 // rfConnFlushRelay() emits ONE entry per poll cycle (rf_link.cpp), never at raw loop rate.
 //
-// One ring per bond slot: the consumer (rfConnFlushRelay) only drains the current slot's queue, so commands
-// addressed to other slots are never consumed out of turn. ISR producers write under PRIMASK; the consumer
-// runs in loop context and never races the same slot's head pointer.
+// One queue per bond slot: the consumer (rfConnFlushRelay) only drains the current slot's queue, so commands
+// addressed to other slots are never consumed out of turn.
 //
 // The controller's haptic LATCHES until told to stop. If the host's stop is lost over RF (or the link drops
 // mid-buzz) the actuator whines forever -- so we send 0x82-zero stop bursts on reconnect, but ONLY when a
@@ -65,7 +64,7 @@ void hapticRfJournalBuilderTick(uint8_t participantMask);
 
 // ---- relay queue (written by puck_hid.cpp, mode_*.cpp, serial_console.cpp; drained by rf_link.cpp) ----
 // Enqueue one host->controller report. `slot` = bond slot (0..NSLOT-1) or 0xFF to broadcast to every
-// connected controller (used by hapticSendShutdown / hapticReinit / test haptics). ISR-safe (PRIMASK).
+// connected controller (used by hapticSendShutdown / hapticReinit / test haptics). ISR-safe.
 // `expectReply`: true iff the CALLER is relaying this specifically because it wants the controller's real
 // answer back (a query like GET_ATTRIBUTES/GET_STRING_ATTRIBUTE/READ_SETTING -- see puck_hid.cpp
 // handleSet's `relayQuery`), as opposed to a fire-and-forget action (haptics, settings writes, power-off)
@@ -74,7 +73,7 @@ bool relayEnqueue(uint8_t rid, const uint8_t *payload, uint8_t plen,
 		  bool isHaptic, uint8_t slot = 0xFF, bool expectReply = false);
 // Drop everything queued for one bond slot. Called when a slot becomes BONDED (Steam's 0xA2 pairing write,
 // the panel's bond import): whatever was queued while the slot was empty was aimed at a controller that no
-// longer -- or never did -- live there, and an unbonded slot's ring is never flushed, so it would otherwise
+// longer -- or never did -- live there, and an unbonded slot's queue is never flushed, so it would otherwise
 // be handed straight to the freshly paired controller (a stale "off!" powered it back off). ISR-safe.
 void relayClearSlot(uint8_t slot);
 
@@ -172,8 +171,8 @@ void rfConnQueueHapticRelay();
 // returns true if a relay frame was actually transmitted this call (queue had an entry), so the poll loop can
 // count relay TXs separately from poll cycles.
 bool rfConnFlushRelay(uint8_t ch, uint8_t s1);
-// times a relay-ring drain hit its iteration cap (head/tail desync or corruption) -- non-zero means we caught
-// and recovered from what would otherwise be an IRQ-off watchdog hang. Surfaced on the WebUSB panel.
+// times any EventQueue found its indices corrupted and emptied itself -- non-zero means we caught and recovered
+// from what would otherwise be an IRQ-off watchdog hang. Reported in the WebUSB status data.
 extern volatile uint16_t g_ringFault;
 
 // boot reset: clear relay/active flags, arm the reconnect block

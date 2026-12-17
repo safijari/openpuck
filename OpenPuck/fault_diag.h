@@ -100,7 +100,7 @@ enum {
 	FR_SUSP, // USB bus suspend edge
 	FR_RESUME, // USB bus resume edge
 	FR_OFF, // controller power-off (0x9F) relayed (arg = slot)
-	FR_RINGF, // relay-ring fault caught          (arg = running count)
+	FR_RINGF, // corrupt EventQueue caught       (arg = running count)
 	FR_SAVE, // bond flash write (saveBonds)
 };
 

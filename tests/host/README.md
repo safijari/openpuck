@@ -20,9 +20,9 @@ and links them with a simulated board:
 - `stubs/` replaces the SDK headers (Arduino, TinyUSB, LittleFS). `tests/xinput`
   shares them.
 - `host.cpp` implements the board: a clock that only moves when told to, an
-  in-memory filesystem, and recorders for USB reports, rumble and RF relays.
+  in-memory filesystem, and recorders for USB reports and RF relays.
   It also replaces the modules that need the radio or RTOS (`rf_link`,
-  `haptics`, `usb_tx`, `identity`, `fault_diag`).
+  `identity`, `fault_diag`).
 
 Every test runs in its own process, so `static` state inside the firmware starts
 fresh each time.
@@ -54,6 +54,6 @@ and remove whatever `host.cpp` was faking in its place.
   `millis()` rollover is not reproduced.
 - Everything runs on one thread. Races between the loop, the USB task and
   interrupts cannot show up.
-- USB reports are recorded as they enter the `usbTxHid()` queue. The queue,
-  endpoint timing and real host behavior are not covered.
+- USB reports are recorded when `usb_tx.cpp` hands them to the USB stack.
+  Endpoint timing and real host behavior are not covered.
 - RF decoding in `rf_link.cpp` is not covered; tests set `g_in` directly.
