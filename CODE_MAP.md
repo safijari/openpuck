@@ -83,6 +83,8 @@ re-add wake mouse + `g_active->mountSlots(k)` + WebUSB in locked instance order,
   layout is unchanged). New fields are **appended to the tail** (`chordDpad[4]`) —
   `loadCfg()` prefills `0xFF` and accepts a file short by only the tail (`CFG_LEN_MIN`),
   so an upgrade keeps every existing setting and unwritten tail bytes fall back to defaults.
+  The file is `0xFF`-padded to 128 bytes with a CRC-32 in the last four, so a longer `Cfg`
+  reads its new fields as unset. Its checksum must stay there.
 - `loadCfg()` resolves the boot mode policy: one-shot `bootMode` wins once then clears;
   else `persistMode ? last mode : STEAM(0)`. Calls `applyActiveType()`.
 - `saveCfg`, `saveMode`, `armDebugCdcNextBoot`, `factoryErase` (LittleFS `format()`),
@@ -113,7 +115,7 @@ re-add wake mouse + `g_active->mountSlots(k)` + WebUSB in locked instance order,
 - **`g_dirty`** (`volatile`) — set by `handleSet` (usbd) when a bond is written; consumed
   by `loop()` → `saveBonds()` (defers flash off the usbd task).
 - `g_pairing` — set by `handleSet` 0xAD.
-- `loadBonds`/`saveBonds` — `/bonds.bin` LittleFS, loop context.
+- `loadBonds`/`saveBonds` — `/bonds.bin` + a raw copy at `0x88000` via `flash_store.cpp`, loop context.
 
 ---
 

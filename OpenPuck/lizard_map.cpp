@@ -1,9 +1,7 @@
 #include "lizard_map.h"
-#include <Adafruit_LittleFS.h>
-#include <InternalFileSystem.h>
+#include <flash_store.h>
 #include <string.h>
 #include <class/hid/hid.h>
-using namespace Adafruit_LittleFS_Namespace;
 
 LizardMap g_lizardMap;
 
@@ -143,59 +141,78 @@ void defaultLizardMap()
 	addKey(KM_LALT, 0, 0x200u /*TB_RB*/, 0);
 }
 
+// The file as stored: magic, version, count, the bindings, then a CRC-32 that
+// files from older firmware lack and older firmware ignores.
+static uint8_t g_lzRaw[3 + LZ_MAX_BINDINGS * sizeof(LizardBinding) + 4];
+
+static size_t lizardCrcOffset(const uint8_t *data)
+{
+	return 3 + data[2] * (data[1] == 1u ? sizeof(LizardBindingV1) :
+					      sizeof(LizardBinding));
+}
+
+static void saveLizardRaw()
+{
+	size_t len = lizardCrcOffset(g_lzRaw);
+	uint32_t crc = storeCrc32(g_lzRaw, len);
+	memcpy(&g_lzRaw[len], &crc, sizeof crc);
+	storeSave(LZ_FILE, STORE_LIZARD, g_lzRaw, len + sizeof crc);
+}
+
 void saveLizardMap()
 {
-	InternalFS.remove(LZ_FILE);
-	File f(InternalFS);
-	if (!f.open(LZ_FILE, FILE_O_WRITE))
-		return;
-	uint8_t hdr[3] = { LZ_MAGIC, LZ_VERSION, g_lizardMap.count };
-	f.write(hdr, 3);
-	f.write((uint8_t *)g_lizardMap.bindings,
-		g_lizardMap.count * sizeof(LizardBinding));
-	f.close();
+	g_lzRaw[0] = LZ_MAGIC;
+	g_lzRaw[1] = LZ_VERSION;
+	g_lzRaw[2] = g_lizardMap.count;
+	memcpy(&g_lzRaw[3], g_lizardMap.bindings,
+	       g_lizardMap.count * sizeof(LizardBinding));
+	saveLizardRaw();
+}
+
+static bool lizardValid(const uint8_t *data, size_t len)
+{
+	if (len < 3 || data[0] != LZ_MAGIC || data[1] < 1u ||
+	    data[1] > LZ_VERSION || data[2] > LZ_MAX_BINDINGS)
+		return false;
+	size_t crcAt = lizardCrcOffset(data);
+	if (len == crcAt)
+		return true;
+	uint32_t crc;
+	if (len != crcAt + sizeof crc)
+		return false;
+	memcpy(&crc, &data[crcAt], sizeof crc);
+	return crc == storeCrc32(data, crcAt);
+}
+
+bool syncLizardBackup()
+{
+	size_t len = storeLoad(LZ_FILE, STORE_LIZARD, g_lzRaw, sizeof g_lzRaw,
+			       lizardValid);
+	if (len && len == lizardCrcOffset(g_lzRaw))
+		saveLizardRaw();
+	return len != 0;
 }
 
 void loadLizardMap()
 {
+	g_lizardMap.count = 0;
 	bool migrated = false;
-	File f(InternalFS);
-	if (f.open(LZ_FILE, FILE_O_READ)) {
-		uint8_t hdr[3] = { 0, 0, 0 };
-		if (f.read(hdr, 3) == 3 && hdr[0] == LZ_MAGIC &&
-		    hdr[2] <= LZ_MAX_BINDINGS) {
-			uint8_t cnt = hdr[2];
-			g_lizardMap.count = 0;
-			if (hdr[1] == LZ_VERSION) {
-				int got =
-					f.read((uint8_t *)g_lizardMap.bindings,
-					       cnt * sizeof(LizardBinding));
-				if (got == (int)(cnt * sizeof(LizardBinding)))
-					g_lizardMap.count = cnt;
-			} else if (hdr[1] == 1u) {
-				static LizardBindingV1 old[LZ_MAX_BINDINGS];
-				int got = f.read((uint8_t *)old,
-						 cnt * sizeof(LizardBindingV1));
-				if (got ==
-				    (int)(cnt * sizeof(LizardBindingV1))) {
-					for (uint8_t i = 0; i < cnt; i++) {
-						LizardBinding &b =
-							g_lizardMap.bindings[i];
-						b.outType = old[i].outType;
-						memcpy(b.outData,
-						       old[i].outData,
-						       sizeof b.outData);
-						b.trigMask = lizardMaskFromV1(
-							old[i].trigMask);
-						b.holdMask = lizardMaskFromV1(
-							old[i].holdMask);
-					}
-					g_lizardMap.count = cnt;
-					migrated = true;
-				}
-			}
+	if (syncLizardBackup()) {
+		const uint8_t *records = &g_lzRaw[3];
+		g_lizardMap.count = g_lzRaw[2];
+		migrated = g_lzRaw[1] == 1u;
+		if (!migrated)
+			memcpy(g_lizardMap.bindings, records,
+			       g_lizardMap.count * sizeof(LizardBinding));
+		for (uint8_t i = 0; migrated && i < g_lizardMap.count; i++) {
+			LizardBindingV1 old;
+			memcpy(&old, &records[i * sizeof old], sizeof old);
+			LizardBinding &b = g_lizardMap.bindings[i];
+			b.outType = old.outType;
+			memcpy(b.outData, old.outData, sizeof b.outData);
+			b.trigMask = lizardMaskFromV1(old.trigMask);
+			b.holdMask = lizardMaskFromV1(old.holdMask);
 		}
-		f.close();
 	}
 	// If nothing loaded, install + persist defaults
 	if (g_lizardMap.count == 0) {

@@ -1,13 +1,14 @@
 #include "ctrl_bonds.h"
-#include <Adafruit_LittleFS.h>
-#include <InternalFileSystem.h>
+#include <flash_store.h>
 #include <string.h>
-using namespace Adafruit_LittleFS_Namespace;
 
 CtrlBond g_bond[NBOND];
 volatile bool g_bondDirty = false;
 
 #define CTRLBOND_FILE "/ctrlbond.bin"
+
+// On flash, each slot is [used][rec 24]
+#define BOND_LEN 25
 
 bool ctrlRecEmpty(const uint8_t *r)
 {
@@ -19,30 +20,23 @@ bool ctrlRecEmpty(const uint8_t *r)
 
 void saveCtrlBonds()
 {
-	InternalFS.remove(CTRLBOND_FILE);
-	File f(InternalFS);
-	if (f.open(CTRLBOND_FILE, FILE_O_WRITE)) {
-		for (int i = 0; i < NBOND; i++) {
-			uint8_t u = g_bond[i].used ? 1 : 0;
-			f.write(&u, 1);
-			f.write(g_bond[i].rec, 24);
-		}
-		f.close();
+	uint8_t data[NBOND * BOND_LEN];
+	for (int i = 0; i < NBOND; i++) {
+		data[i * BOND_LEN] = g_bond[i].used ? 1 : 0;
+		memcpy(&data[i * BOND_LEN + 1], g_bond[i].rec, 24);
 	}
+	storeSaveChecked(CTRLBOND_FILE, STORE_BONDS, data, sizeof data);
 }
 
 void loadCtrlBonds()
 {
-	File f(InternalFS);
-	if (f.open(CTRLBOND_FILE, FILE_O_READ))
-		for (int i = 0; i < NBOND; i++) {
-			uint8_t u = 0;
-			if (f.read(&u, 1) == 1) {
-				g_bond[i].used = u;
-				f.read(g_bond[i].rec, 24);
-			}
-		}
-	f.close();
+	uint8_t data[NBOND * BOND_LEN];
+	if (!storeLoadChecked(CTRLBOND_FILE, STORE_BONDS, data, sizeof data))
+		return;
+	for (int i = 0; i < NBOND; i++) {
+		g_bond[i].used = data[i * BOND_LEN];
+		memcpy(g_bond[i].rec, &data[i * BOND_LEN + 1], 24);
+	}
 }
 
 int ctrlBondMatch(const uint8_t *proteus_uuid, const uint8_t *ibex_uuid)

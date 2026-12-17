@@ -75,4 +75,6 @@ extern LizardMap g_lizardMap;
 // fill g_lizardMap with defaults (does NOT save to flash)
 void defaultLizardMap();
 void loadLizardMap();
+// back up (or restore) the saved map without loading it; false if there is none
+bool syncLizardBackup();
 void saveLizardMap();

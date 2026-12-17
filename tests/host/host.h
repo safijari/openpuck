@@ -59,6 +59,13 @@ struct Relay {
 };
 extern std::vector<Relay> relays;
 
+// The flash pages outside InternalFS holding a second copy of most files.
+extern Bytes backups;
+
+// Set to have NVIC_SystemReset() throw Reset instead of failing the test.
+struct Reset {};
+extern bool expectReset;
+
 // Everything printed to Serial, and the space its transmit buffer reports.
 extern std::string serialOut;
 extern int serialSpace;

@@ -1,4 +1,5 @@
 #include "config.h"
+#include <flash_store.h>
 #include "rf_link.h" // g_rxWin (poll RX window persisted here)
 #include "haptics.h" // g_hapticBlockOn, g_hapticBlockMs
 #include <Adafruit_LittleFS.h>
@@ -119,6 +120,23 @@ struct Cfg {
 // tail field treats as "unset" and replaces with its default.
 #define CFG_LEN_MIN (offsetof(struct Cfg, chordDpad))
 
+// The whole of cfg.bin. `unset` is 0xFF, so firmware with a longer Cfg finds its new fields unset rather than
+// reading the checksum as settings; the checksum must therefore never move. A file of any other length has none.
+// 128 bytes is one LittleFS block, beyond which damage could trip an assertion.
+struct CfgFile {
+	Cfg c;
+	uint8_t unset[124 - sizeof(Cfg)];
+	uint32_t crc;
+};
+static_assert(sizeof(CfgFile) == 128 && offsetof(struct CfgFile, crc) == 124,
+	      "cfg.bin checksum moved");
+
+static void saveCfgFile(CfgFile &f)
+{
+	f.crc = storeCrc32(&f, offsetof(struct CfgFile, crc));
+	storeSave(CFG_FILE, STORE_CFG, &f, sizeof f);
+}
+
 static uint8_t g_cfgExt[CFG_EXT_STORAGE_BYTES] = {
 	0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
 };
@@ -162,113 +180,116 @@ void saveCfg()
 		c.padStick[i][0] = g_padStickCfg[i][0];
 		c.padStick[i][1] = g_padStickCfg[i][1];
 	}
-	InternalFS.remove(CFG_FILE);
-	File f(InternalFS);
-	if (f.open(CFG_FILE, FILE_O_WRITE)) {
-		f.write((uint8_t *)&c, sizeof c);
-		f.close();
-	}
+	CfgFile f;
+	memset(&f, 0xFF, sizeof f);
+	f.c = c;
+	saveCfgFile(f);
+}
+
+// Accept a file that is short only in the appended tail (>= CFG_LEN_MIN): an upgrade from a build predating the
+// tail keeps mode/paddles/chords instead of silently reverting to factory defaults. Anything shorter, or a stale
+// magic, is a real layout change -> discard and use defaults.
+static bool cfgValid(const uint8_t *data, size_t len)
+{
+	if (len < CFG_LEN_MIN || data[0] != CFG_MAGIC)
+		return false;
+	uint32_t crc;
+	if (len != sizeof(CfgFile))
+		return true;
+	memcpy(&crc, &data[offsetof(struct CfgFile, crc)], sizeof crc);
+	return crc == storeCrc32(data, offsetof(struct CfgFile, crc));
 }
 
 void loadCfg()
 {
-	Cfg c;
+	CfgFile f;
+	const Cfg &c = f.c;
 	memset(g_cfgExt, 0xFF, sizeof g_cfgExt);
-	// 0xFF prefill: bytes a SHORT (pre-tail) cfg.bin never wrote stay 0xFF, which is not a valid mode/flag, so
-	// each tail field below falls back to its compiled default instead of reading whatever was on the stack.
-	memset(&c, 0xFF, sizeof c);
-	File f(InternalFS);
 	bool consume = false;
-	if (f.open(CFG_FILE, FILE_O_READ)) {
-		int got = f.read((uint8_t *)&c, sizeof c);
-		// Accept a file that is short only in the appended tail (>= CFG_LEN_MIN): an upgrade from a build
-		// predating the tail keeps mode/paddles/chords instead of silently reverting to factory defaults.
-		// Anything shorter, or a stale magic, is a real layout change -> discard and use defaults.
-		if (got >= (int)CFG_LEN_MIN && c.magic == CFG_MAGIC) {
-			const int extOff = (int)offsetof(struct Cfg, ext);
-			if (got > extOff) {
-				int n = got - extOff;
-				if (n > (int)sizeof g_cfgExt)
-					n = sizeof g_cfgExt;
-				memcpy(g_cfgExt, c.ext, (size_t)n);
-			}
-			g_mDiv = c.mDiv ? c.mDiv : 64;
-			g_mFric = c.mFric;
-			for (int i = 0; i < ET_COUNT; i++)
-				g_type[i] = c.type[i];
-			g_persistMode = c.persistMode ? true : false;
-			// one-shot debug-CDC (Cfg.rsvd0): honor for THIS boot, then consume so the next boot reverts to normal.
-			g_debugCdcThisBoot = c.rsvd0 ? true : false;
-			if (c.rsvd0) {
-				g_debugCdc = 0;
-				consume = true;
-			}
-			// poll rate is fixed; rewrite cfg so the persisted byte matches the new default.
-			if (c.pollU100 != (uint8_t)(POLL_US_DEFAULT / 100))
-				consume = true;
-			// boot-mode policy: a one-shot bootMode (explicit switch when !persist) wins once then clears;
-			// otherwise persist->last mode, else->Steam.
-			if (c.bootMode != 0xFF) {
-				g_usbMode = modeValid(c.bootMode) ? c.bootMode :
-								    0;
-				consume = true;
-			} else
-				g_usbMode = g_persistMode ? (modeValid(c.mode) ?
-								     c.mode :
-								     0) :
-							    0;
-			static const uint8_t CHORD_DEF[3] = { MODE_LIZARD,
-							      MODE_XBOX,
-							      MODE_SW_PRO };
-			for (int i = 0; i < 3; i++)
-				g_chordBtn[i] = modeValid(c.chordBtn[i]) ?
-							c.chordBtn[i] :
-							CHORD_DEF[i];
-			// D-pad chords: 0xFF (short pre-tail file) or any invalid mode keeps the compiled default.
-			for (int i = 0; i < 4; i++)
-				if (modeValid(c.chordDpad[i]))
-					g_chordDpad[i] = c.chordDpad[i];
-			// Pad->stick mapping: 0xFF (a file predating this tail field) or an out-of-range
-			// value keeps the compiled default (off).
-			for (int i = 0; i < ET_COUNT; i++)
-				for (int k = 0; k < 2; k++)
-					if (c.padStick[i][k] <= PS_MAX)
-						g_padStickCfg[i][k] =
-							c.padStick[i][k];
-			// Missing extension bytes alone do not force a config rewrite.
-			if (got < (int)offsetof(struct Cfg, ext))
-				consume = true;
-
-			// lizard-suppression keepalive enable (0/1; anything else = a pre-0xCE cfg leaked
-			// through -> keep the on default)
-			if (c.lizKeep <= 1)
-				g_lizKeep = c.lizKeep;
-
-			// This variable previously used to have values 0/1.
-			// Use a seperate trigger value 0xEE if we want to emulate a Steam Machine's
-			// internal receiver.
-			g_isMachineInternal = (c.isMachineInternal == 0xEE);
-
-			// host-rumble strength (pct/2; 0 = never set, or a cfg.bin from before this
-			// field was revived -> keep the RUMBLE_SCALE_PCT default)
-			if (c.rumbScale2) {
-				uint16_t pct = (uint16_t)c.rumbScale2 * 2;
-				if (pct < RUMBLE_SCALE_MIN)
-					pct = RUMBLE_SCALE_MIN;
-				else if (pct > RUMBLE_SCALE_MAX)
-					pct = RUMBLE_SCALE_MAX;
-				g_rumbleScale = pct;
-			}
-			// host-rumble style (0xFF = short pre-tail file -> keep the default)
-			if (c.rumbleStyle <= RUMBLE_STYLE_MAX)
-				g_rumbleStyle = c.rumbleStyle;
-			// suspend power-off enable (0xFF = a cfg.bin predating this tail field -> keep the on default)
-			if (c.suspendOff <= 1)
-				g_suspendOff = c.suspendOff;
-
-			// The poll RX window is now FIXED (g_rxWin is const) -- any persisted rxWin10 is ignored.
+	// Bytes a SHORT (pre-tail) cfg.bin never wrote come back as 0xFF, which is not a valid mode/flag, so each tail
+	// field below falls back to its compiled default.
+	int got = (int)storeLoad(CFG_FILE, STORE_CFG, &f, sizeof f, cfgValid);
+	if (got) {
+		if (got != (int)sizeof f)
+			saveCfgFile(f);
+		const int extOff = (int)offsetof(struct Cfg, ext);
+		if (got > extOff) {
+			int n = got - extOff;
+			if (n > (int)sizeof g_cfgExt)
+				n = sizeof g_cfgExt;
+			memcpy(g_cfgExt, c.ext, (size_t)n);
 		}
-		f.close();
+		g_mDiv = c.mDiv ? c.mDiv : 64;
+		g_mFric = c.mFric;
+		for (int i = 0; i < ET_COUNT; i++)
+			g_type[i] = c.type[i];
+		g_persistMode = c.persistMode ? true : false;
+		// one-shot debug-CDC (Cfg.rsvd0): honor for THIS boot, then consume so the next boot reverts to normal.
+		g_debugCdcThisBoot = c.rsvd0 ? true : false;
+		if (c.rsvd0) {
+			g_debugCdc = 0;
+			consume = true;
+		}
+		// poll rate is fixed; rewrite cfg so the persisted byte matches the new default.
+		if (c.pollU100 != (uint8_t)(POLL_US_DEFAULT / 100))
+			consume = true;
+		// boot-mode policy: a one-shot bootMode (explicit switch when !persist) wins once then clears;
+		// otherwise persist->last mode, else->Steam.
+		if (c.bootMode != 0xFF) {
+			g_usbMode = modeValid(c.bootMode) ? c.bootMode : 0;
+			consume = true;
+		} else
+			g_usbMode = g_persistMode ?
+					    (modeValid(c.mode) ? c.mode : 0) :
+					    0;
+		static const uint8_t CHORD_DEF[3] = { MODE_LIZARD, MODE_XBOX,
+						      MODE_SW_PRO };
+		for (int i = 0; i < 3; i++)
+			g_chordBtn[i] = modeValid(c.chordBtn[i]) ?
+						c.chordBtn[i] :
+						CHORD_DEF[i];
+		// D-pad chords: 0xFF (short pre-tail file) or any invalid mode keeps the compiled default.
+		for (int i = 0; i < 4; i++)
+			if (modeValid(c.chordDpad[i]))
+				g_chordDpad[i] = c.chordDpad[i];
+		// Pad->stick mapping: 0xFF (a file predating this tail field) or an out-of-range
+		// value keeps the compiled default (off).
+		for (int i = 0; i < ET_COUNT; i++)
+			for (int k = 0; k < 2; k++)
+				if (c.padStick[i][k] <= PS_MAX)
+					g_padStickCfg[i][k] = c.padStick[i][k];
+		// Missing extension bytes alone do not force a config rewrite.
+		if (got < (int)offsetof(struct Cfg, ext))
+			consume = true;
+
+		// lizard-suppression keepalive enable (0/1; anything else = a pre-0xCE cfg leaked
+		// through -> keep the on default)
+		if (c.lizKeep <= 1)
+			g_lizKeep = c.lizKeep;
+
+		// This variable previously used to have values 0/1.
+		// Use a seperate trigger value 0xEE if we want to emulate a Steam Machine's
+		// internal receiver.
+		g_isMachineInternal = (c.isMachineInternal == 0xEE);
+
+		// host-rumble strength (pct/2; 0 = never set, or a cfg.bin from before this
+		// field was revived -> keep the RUMBLE_SCALE_PCT default)
+		if (c.rumbScale2) {
+			uint16_t pct = (uint16_t)c.rumbScale2 * 2;
+			if (pct < RUMBLE_SCALE_MIN)
+				pct = RUMBLE_SCALE_MIN;
+			else if (pct > RUMBLE_SCALE_MAX)
+				pct = RUMBLE_SCALE_MAX;
+			g_rumbleScale = pct;
+		}
+		// host-rumble style (0xFF = short pre-tail file -> keep the default)
+		if (c.rumbleStyle <= RUMBLE_STYLE_MAX)
+			g_rumbleStyle = c.rumbleStyle;
+		// suspend power-off enable (0xFF = a cfg.bin predating this tail field -> keep the on default)
+		if (c.suspendOff <= 1)
+			g_suspendOff = c.suspendOff;
+
+		// The poll RX window is now FIXED (g_rxWin is const) -- any persisted rxWin10 is ignored.
 	}
 	// resolve the active emulated type's settings into the live mirrors the mode builders read
 	applyActiveType();
@@ -303,6 +324,9 @@ void factoryErase()
 {
 	// ensure mounted before we reformat (no-op if already up)
 	InternalFS.begin();
+	// Backups first: if interrupted the other way round, the next boot would
+	// restore everything from them.
+	storeEraseBackups();
 	InternalFS.format();
 }
 
