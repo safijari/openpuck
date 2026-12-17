@@ -279,6 +279,11 @@ void Adafruit_USBD_Device::setSerialDescriptor(const char *)
 {
 }
 
+bool Adafruit_USBD_Device::mounted()
+{
+	return true;
+}
+
 bool Adafruit_USBD_Device::suspended()
 {
 	return false;
