@@ -33,6 +33,7 @@ SOURCES = (
     "puck_hid.cpp",
     "triton.cpp",
     "usb_mount.cpp",
+    "usb_tx.cpp",
 )
 
 # A hung test would otherwise stall CI until the job limit.

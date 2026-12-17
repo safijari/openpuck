@@ -40,7 +40,7 @@ void checkEq(long long actual, long long expected, const char *expr,
 void checkBytes(const Bytes &actual, const Bytes &expected, const char *expr,
 		const char *file, int line);
 
-// One usbTxHid() call: a report the firmware queued for the host.
+// One report the firmware handed to the USB stack.
 struct Report {
 	Adafruit_USBD_HID *hid;
 	uint8_t rid;

@@ -95,6 +95,7 @@ class Adafruit_USBD_HID : public Adafruit_USBD_Interface {
 	void enableOutEndpoint(bool enable);
 	bool begin();
 	bool ready();
+	bool sendReport(uint8_t rid, void const *report, uint8_t len);
 	uint16_t getInterfaceDescriptor(uint8_t itfnum, uint8_t *buf,
 					uint16_t bufsize) override;
 
@@ -105,6 +106,9 @@ class Adafruit_USBD_HID : public Adafruit_USBD_Interface {
 	bool outEndpoint = false;
 	bool begun = false;
 	bool isReady = true;
+	bool sendFails = false;
+	// Runs inside sendReport(), as a USB-task callback could
+	void (*duringSend)() = nullptr;
 };
 
 class Adafruit_USBD_Device {

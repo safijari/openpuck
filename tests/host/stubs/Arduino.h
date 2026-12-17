@@ -21,3 +21,10 @@ class HostSerial {
 };
 
 extern HostSerial Serial;
+
+// The nRF52 core's Arduino.h brings in FreeRTOS.
+typedef unsigned long UBaseType_t;
+typedef void *TaskHandle_t;
+enum { TASK_PRIO_LOW = 1, TASK_PRIO_HIGH = 3 };
+UBaseType_t uxTaskPriorityGet(TaskHandle_t task);
+void vTaskPrioritySet(TaskHandle_t task, UBaseType_t priority);

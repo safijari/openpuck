@@ -323,19 +323,29 @@ uint16_t Adafruit_USBD_HID::getInterfaceDescriptor(uint8_t, uint8_t *, uint16_t)
 	return 0;
 }
 
-void usbTxHid(Adafruit_USBD_HID *hid, uint8_t rid, const void *data,
-	      uint16_t len)
+bool Adafruit_USBD_HID::sendReport(uint8_t rid, void const *data, uint8_t len)
 {
+	// TinyUSB can block here, which must never happen with interrupts off
+	CHECK_EQ(__get_PRIMASK(), 0);
+	if (duringSend)
+		duringSend();
+	if (sendFails)
+		return false;
 	const uint8_t *bytes = (const uint8_t *)data;
-	host::reports.push_back({ hid, rid, { bytes, bytes + len } });
+	host::reports.push_back({ this, rid, { bytes, bytes + len } });
+	return true;
 }
 
-void usbTxBoost()
+static UBaseType_t loopPriority = TASK_PRIO_LOW;
+
+UBaseType_t uxTaskPriorityGet(TaskHandle_t)
 {
+	return loopPriority;
 }
 
-void usbTxUnboost()
+void vTaskPrioritySet(TaskHandle_t, UBaseType_t priority)
 {
+	loopPriority = priority;
 }
 
 host::Bytes host::lastReport(uint8_t rid)
@@ -501,6 +511,7 @@ void host::run(unsigned ms)
 		pollControllers();
 		usbMountTask();
 		g_active->task();
+		usbTxPump();
 		puckCmdLogDrain();
 	}
 }
