@@ -4,7 +4,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include "event_queue.h"
 #include "fault_diag.h"
 #include "haptics.h"
 #include "identity.h"
@@ -367,9 +366,8 @@ Adafruit_USBD_HID &host::hidAt(uint8_t u)
 	return *static_cast<Adafruit_USBD_HID *>(usb.interfaces.at(u));
 }
 
-// ---- modules the harness replaces (RF, haptics, identity, diagnostics) ----
+// ---- modules the harness replaces (RF, identity, diagnostics) ----
 
-std::vector<host::Rumble> host::rumbles;
 std::vector<host::Relay> host::relays;
 IController *g_active;
 char g_unit[16] = "FXB9960212345";
@@ -381,47 +379,26 @@ volatile uint8_t g_battery[NSLOT];
 volatile uint8_t g_batteryState[NSLOT];
 volatile uint8_t g_linkRssi[NSLOT];
 const uint32_t g_rxWin = 1200;
-uint16_t g_rumbleScale = RUMBLE_SCALE_PCT;
-uint8_t g_rumbleStyle;
-uint8_t g_lizKeep = 1;
-uint8_t g_suspendOff = 1;
-bool g_hapticRelay = true;
+int g_curSlot;
+NRF_POWER_Type hostPower = { POWER_USBREGSTATUS_VBUSDETECT_Msk };
 
-bool hapticLinkUp(int slot)
+// Every frame sent here is a relay: the harness polls without transmitting.
+// Layouts: E3 [len] 05 [rid] [data], or E3 [len] 01 [rid] [n] [data] [trailer]
+uint8_t rfConnTx(uint8_t, uint8_t, const uint8_t *payload, uint8_t len,
+		 uint16_t)
 {
-	return slot >= 0 && slot < NSLOT && g_slot[slot].used &&
-	       millis() - g_connReplyMs[slot] < 300;
-}
-
-bool haptic82Blocked(int slot)
-{
-	return !hapticLinkUp(slot);
-}
-
-bool hapticRelaySlotOk(int slot)
-{
-	return hapticLinkUp(slot);
-}
-
-void hapticSendShutdown(uint8_t)
-{
-}
-
-bool hapticSteamRumble(uint16_t low, uint16_t high, uint8_t slot)
-{
-	host::rumbles.push_back({ low, high, slot });
-	return true;
-}
-
-bool relayEnqueue(uint8_t rid, const uint8_t *payload, uint8_t len, bool,
-		  uint8_t slot, bool)
-{
-	host::relays.push_back({ rid, { payload, payload + len }, slot });
-	return true;
-}
-
-void relayClearSlot(uint8_t)
-{
+	// The radio exchange takes hundreds of microseconds
+	CHECK_EQ(__get_PRIMASK(), 0);
+	host::Relay relay = { (uint8_t)g_curSlot, payload[3], {}, false };
+	if (payload[2] == 0x05) {
+		relay.data.assign(payload + 4, payload + len);
+	} else {
+		const uint8_t *data = payload + 5, *end = data + payload[4];
+		relay.data.assign(data, end);
+		relay.expectsReply = end != payload + len;
+	}
+	host::relays.push_back(relay);
+	return 0;
 }
 
 bool rfChannelHandoffHostGrace(int)
@@ -442,13 +419,6 @@ bool wakeHidReady()
 bool wakeHidMove(int8_t, int8_t)
 {
 	return false;
-}
-
-volatile uint16_t g_ringFault;
-
-void eventQueueFault()
-{
-	g_ringFault++;
 }
 
 void faultDiagTrace(uint8_t, uint16_t)
@@ -474,6 +444,18 @@ static void pollControllers()
 	for (int s = 0; s < NSLOT; s++)
 		if (linked[s])
 			g_connReplyMs[s] = nowMs;
+}
+
+// One poll turn per bonded slot, as rf_link does each cycle.
+static void flushRelays()
+{
+	for (g_curSlot = 0; g_curSlot < NSLOT; g_curSlot++) {
+		if (!g_slot[g_curSlot].used)
+			continue;
+		rfConnQueueHapticRelay();
+		rfConnFlushRelay(0, 0);
+	}
+	g_curSlot = 0;
 }
 
 void host::link(uint8_t slot)
@@ -511,6 +493,8 @@ void host::run(unsigned ms)
 		pollControllers();
 		usbMountTask();
 		g_active->task();
+		flushRelays();
+		hapticTask();
 		usbTxPump();
 		puckCmdLogDrain();
 	}

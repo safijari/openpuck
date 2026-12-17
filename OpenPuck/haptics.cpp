@@ -79,8 +79,8 @@ static bool g_rumble80On[NSLOT] = { false, false, false, false };
 // single-frame RF loss can't wipe out without meaningfully changing steady-state traffic.
 #define RUMBLE_STOP_REPS 3
 
-// ---- relay rings: one per bond slot. Multi-producer (USB ISR + loop-context console/xinput), one consumer
-// per slot (rfConnFlushRelay on that slot's poll turn). Producers serialize under PRIMASK.
+// ---- relay queues: one per bond slot. Written from the USB task and the loop; rfConnFlushRelay reads a slot's
+// queue on that slot's poll turn.
 struct RelayMsg {
 	uint8_t rid, len;
 	bool isHaptic;
@@ -89,21 +89,14 @@ struct RelayMsg {
 	// wanted for this specific message, i.e. whether rfConnFlushRelay appends the query-reply trailer.
 	bool expectReply;
 };
-// deep enough to hold a full Steam settings/LED transaction burst without loss
-#define RELAY_QLEN 32
-static RelayMsg g_rq[NSLOT][RELAY_QLEN];
-static volatile uint8_t g_rqHead[NSLOT];
-static volatile uint8_t
-	g_rqTail[NSLOT]; // head=next write, tail=next read; empty when equal
-static inline uint8_t rqNext(uint8_t i)
-{
-	return (uint8_t)((i + 1) % RELAY_QLEN);
-}
-// Counts times a ring-drain loop hit its iteration cap = head/tail were desynced or corrupted (e.g. an
-// out-of-range g_rqHead from a stray write/stack overflow). These loops run with IRQs DISABLED, so an
-// unterminated one spins forever with interrupts off -> millis()/USB/SOF all freeze and only the hardware
-// watchdog recovers (an invisible "watchdog (hang)" -- the live stall monitor can't see it because the SOF
-// IRQ is dead). The cap turns that into a logged, recovered event instead of a hang. Surfaced on the panel.
+
+// Deep enough to hold a full Steam settings/LED transaction burst without loss. When full, evict the oldest
+// entry, never the newest: Steam bursts end with the commit/stop, which is the frame that matters.
+static EventQueue<RelayMsg, 31, WhenFull::DropOldest> g_rq[NSLOT];
+
+// Times any EventQueue found its indices corrupted (e.g. by a stray write or stack overflow) and emptied itself.
+// Trusting such indices with interrupts masked could spin forever, freezing millis() and USB until the hardware
+// watchdog fires: a hang the live stall monitor cannot see, because the SOF IRQ is dead too.
 volatile uint16_t g_ringFault = 0;
 
 void eventQueueFault()
@@ -116,7 +109,7 @@ bool relayPending()
 {
 	// check the current slot's queue; called from rfConnQueueHapticRelay which runs with g_curSlot set
 	int cur = (g_curSlot >= 0 && g_curSlot < NSLOT) ? g_curSlot : 0;
-	return g_rqHead[cur] != g_rqTail[cur];
+	return !g_rq[cur].empty();
 }
 bool relayEnqueue(uint8_t rid, const uint8_t *payload, uint8_t plen,
 		  bool isHaptic, uint8_t slot, bool expectReply)
@@ -125,34 +118,26 @@ bool relayEnqueue(uint8_t rid, const uint8_t *payload, uint8_t plen,
 		plen = RELAY_MAXP;
 	if (slot != 0xFF && slot >= NSLOT)
 		return false;
-	uint32_t pm = __get_PRIMASK();
-	__disable_irq();
-	// slot=0xFF: broadcast -- enqueue into every BONDED slot's ring. Unbonded slots are skipped: only used
-	// slots are ever flushed (rfConnStep/doPoll), so anything queued for an empty slot sits in its ring
+	// slot=0xFF: broadcast -- enqueue into every BONDED slot's queue. Unbonded slots are skipped: only used
+	// slots are ever flushed (rfConnStep/doPoll), so anything queued for an empty slot sits in its queue
 	// indefinitely and is then delivered to whatever controller later pairs INTO that slot -- e.g. a host
-	// suspend with one controller bonded left "off!" (0x9F) frames in the empty rings, and the next
+	// suspend with one controller bonded left "off!" (0x9F) frames in the empty queues, and the next
 	// controller paired there powered itself off on its first flush. puckNotePowerOff() already gates its
 	// broadcast on used; this is the same rule for the wire side.
-	// Full queue: evict the oldest entry, never the newest. Steam bursts end with the commit/stop, so
-	// dropping the oldest keeps the most-recent (meaningful) frame.
 	uint8_t s0 = (slot == 0xFF) ? 0 : slot;
 	uint8_t s1 = (slot == 0xFF) ? NSLOT : slot + 1;
 	for (uint8_t s = s0; s < s1; s++) {
 		if (slot == 0xFF && !g_slot[s].used)
 			continue;
-		uint8_t h = g_rqHead[s], nx = rqNext(h);
-		if (nx == g_rqTail[s])
-			g_rqTail[s] = rqNext(g_rqTail[s]);
-		g_rq[s][h].rid = rid;
-		g_rq[s][h].len = plen;
-		g_rq[s][h].expectReply = expectReply;
-		g_rq[s][h].isHaptic = isHaptic;
-		if (plen)
-			memcpy(g_rq[s][h].data, payload, plen);
-		g_rqHead[s] = nx;
+		g_rq[s].push([&](RelayMsg &m) {
+			m.rid = rid;
+			m.len = plen;
+			m.expectReply = expectReply;
+			m.isHaptic = isHaptic;
+			if (plen)
+				memcpy(m.data, payload, plen);
+		});
 	}
-
-	__set_PRIMASK(pm);
 	faultDiagTrace(FR_RELAY, (uint16_t)((slot << 8) | rid));
 	return true;
 }
@@ -160,10 +145,7 @@ void relayClearSlot(uint8_t slot)
 {
 	if (slot >= NSLOT)
 		return;
-	uint32_t pm = __get_PRIMASK();
-	__disable_irq();
-	g_rqHead[slot] = g_rqTail[slot] = 0;
-	__set_PRIMASK(pm);
+	g_rq[slot].clear();
 }
 
 #if OPK_LOG
@@ -272,6 +254,14 @@ bool hapticRelaySlotOk(int slot)
 {
 	return slot >= 0 && slot < NSLOT && hapticLinkUp(slot);
 }
+// Is any payload byte from `from` on nonzero, i.e. does this haptic turn something on?
+static bool relayTurnsOn(const RelayMsg &m, uint8_t from)
+{
+	for (uint8_t i = from; i < m.len; i++)
+		if (m.data[i])
+			return true;
+	return false;
+}
 static void hapticCancelPendingOn(int slot)
 {
 	// void queued ON entries (stale haptics / rumble across a reconnect). Per-slot: only the reconnected
@@ -279,41 +269,12 @@ static void hapticCancelPendingOn(int slot)
 	// the old scrub-everything behavior (boot).
 	int c0 = (slot >= 0 && slot < NSLOT) ? slot : 0;
 	int c1 = (slot >= 0 && slot < NSLOT) ? slot + 1 : NSLOT;
-	uint32_t pm = __get_PRIMASK();
-	__disable_irq();
-	for (int s = c0; s < c1; s++) {
-		uint8_t guard = RELAY_QLEN + 1;
-		for (uint8_t i = g_rqTail[s]; i != g_rqHead[s]; i = rqNext(i)) {
-			if (!guard--) { // desynced/corrupt ring -> recover, don't spin IRQs-off
-				g_rqHead[s] = g_rqTail[s] = 0;
-				g_ringFault++;
-				faultDiagTrace(FR_RINGF, g_ringFault);
-				break;
-			}
-			RelayMsg &m = g_rq[s][i];
-			if (m.rid == 0x82) {
-				bool on = false;
-				for (uint8_t j = 2; j < m.len; j++)
-					if (m.data[j]) {
-						on = true;
-						break;
-					}
-				if (on)
-					m.rid = 0;
-			}
-			if (m.rid == 0x80) {
-				bool on = false;
-				for (uint8_t j = 0; j < m.len; j++)
-					if (m.data[j]) {
-						on = true;
-						break;
-					}
-				if (on)
-					m.rid = 0;
-			}
-		}
-	}
-	__set_PRIMASK(pm);
+	for (int s = c0; s < c1; s++)
+		g_rq[s].forEach([](RelayMsg &m) {
+			if ((m.rid == 0x82 && relayTurnsOn(m, 2)) ||
+			    (m.rid == 0x80 && relayTurnsOn(m, 0)))
+				m.rid = 0;
+		});
 }
 // Integer square root (binary restoring). Used by RUMBLE_STYLE_SOFT; avoids pulling float math into the USB
 // OUT callback that calls hapticSteamRumble().
@@ -408,7 +369,7 @@ bool hapticSteamRumble(uint16_t lowFreq, uint16_t highFreq, uint8_t slot)
 	// -- is the last frame on the wire and it's lost, the controller stays latched rumbling with nothing left
 	// to correct it (the reported "constant rumble that didn't stop after closing GFN", cleared only by a
 	// replug). And once we optimistically mark g_rumble80On=false, the watchdog can't rescue it either. So
-	// relay a STOP as a short BURST: rfConnFlushRelay drains one ring entry per poll cycle, so N copies go out
+	// relay a STOP as a short BURST: rfConnFlushRelay drains one entry per poll cycle, so N copies go out
 	// on successive cycles (~4ms apart) -- temporal diversity that a single-frame RF loss can't wipe out.
 	// Bursting only the on->off transition leaves steady-state (repeated-ON / repeated-OFF) traffic unchanged.
 	bool stopping = !on && g_rumble80On[slot];
@@ -479,33 +440,12 @@ void rfConnQueueHapticRelay()
 bool rfConnFlushRelay(uint8_t ch, uint8_t s1)
 {
 	int cur = (g_curSlot >= 0 && g_curSlot < NSLOT) ? g_curSlot : 0;
-	// Snapshot one entry under a short critical section. relayEnqueue() (the producer) runs on the
-	// high-priority usbd task and, when the ring is full, evicts the oldest by advancing g_rqTail itself --
-	// the same variable this consumer reads/advances. Reading the entry while a producer could overwrite it
-	// is a torn read (and dual-writing g_rqTail desyncs head/tail), so copy the entry out and consume the
-	// slot atomically here, then do the (slow) RF TX on the copy with interrupts enabled.
 	RelayMsg msg;
-	bool have = false;
-	uint32_t pm = __get_PRIMASK();
-	__disable_irq();
-	uint8_t guard = RELAY_QLEN + 1;
-	while (g_rqTail[cur] != g_rqHead[cur]) {
-		if (!guard--) { // desynced/corrupt ring -> recover, don't spin IRQs-off (watchdog-hang class)
-			g_rqHead[cur] = g_rqTail[cur] = 0;
-			g_ringFault++;
-			faultDiagTrace(FR_RINGF, g_ringFault);
-			break;
-		}
-		RelayMsg &m = g_rq[cur][g_rqTail[cur]];
-		g_rqTail[cur] = rqNext(g_rqTail[cur]); // consume the slot
+	bool have;
+	do {
+		have = g_rq[cur].pop(msg);
 		// rid 0 = entry voided by hapticCancelPendingOn -> skip
-		if (m.rid) {
-			msg = m; // copy out before the producer can reuse the slot
-			have = true;
-			break;
-		}
-	}
-	__set_PRIMASK(pm);
+	} while (have && !msg.rid);
 	if (have) {
 		RelayMsg &m = msg;
 		{
@@ -564,7 +504,6 @@ bool rfConnFlushRelay(uint8_t ch, uint8_t s1)
 				Serial.println();
 				usbTxUnboost();
 			}
-			// slot was already consumed under the critical section above.
 			// s1 carries a PID distinct from the GET poll (caller cycles it) so the controller's ESB
 			// dedup never treats the GET as a retransmit of this relay.
 			//
@@ -651,7 +590,7 @@ void hapticInit()
 {
 	g_hapticStop = 0;
 	for (int s = 0; s < NSLOT; s++) {
-		g_rqHead[s] = g_rqTail[s] = 0;
+		g_rq[s].clear();
 		g_rumble80On[s] = false;
 		g_rumble80Ms[s] = 0;
 		// post-connect haptic block is permanently disabled (not armed, not configurable)

@@ -21,6 +21,7 @@ SOURCES = (
     "bonds.cpp",
     "config.cpp",
     "gamepad_util.cpp",
+    "haptics.cpp",
     "lizard_map.cpp",
     "mode_dinput.cpp",
     "mode_hidgyro.cpp",

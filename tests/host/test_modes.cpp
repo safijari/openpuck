@@ -1,3 +1,4 @@
+#include "haptics.h"
 #include "host.h"
 #include "mode_dinput.h"
 #include "mode_hidgyro.h"
@@ -169,21 +170,29 @@ TEST(dualsense_rumble_reaches_the_mapped_controller)
 {
 	host::link(2);
 	host::boot(g_ps5Ctl, MODE_PS5);
+	g_rumbleScale = 100;
+	// Let the link-up handling finish: it relays settings of its own
+	host::run(10);
+	host::relays.clear();
 	// Interrupt OUT: report id leads the data
 	const uint8_t out[] = { 0x02, 0x03, 0x00, 0x40, 0xFF };
+	const Bytes rumble = { 4, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0x40, 0x40, 0 };
 	host::hidAt(0).hostSet(0, HID_REPORT_TYPE_OUTPUT, out, sizeof out);
-	CHECK_EQ(host::rumbles.size(), 1);
-	CHECK_EQ(host::rumbles[0].slot, 2);
-	CHECK_EQ(host::rumbles[0].low, 0xFFFF);
-	CHECK_EQ(host::rumbles[0].high, 0x4040);
+	host::run(1);
+	CHECK_EQ(host::relays.size(), 1);
+	CHECK_EQ(host::relays[0].slot, 2);
+	CHECK_EQ(host::relays[0].rid, 0x80);
+	CHECK(host::relays[0].data == rumble);
 	// SET_REPORT on EP0: the stack already stripped the id
 	host::hidAt(0).hostSet(2, HID_REPORT_TYPE_OUTPUT, out + 1,
 			       sizeof out - 1);
-	CHECK_EQ(host::rumbles.size(), 2);
-	CHECK_EQ(host::rumbles[1].low, 0xFFFF);
+	host::run(1);
+	CHECK_EQ(host::relays.size(), 2);
+	CHECK(host::relays[1].data == rumble);
 	// Too short to hold both motors
 	host::hidAt(0).hostSet(0, HID_REPORT_TYPE_OUTPUT, out, 4);
-	CHECK_EQ(host::rumbles.size(), 2);
+	host::run(1);
+	CHECK_EQ(host::relays.size(), 2);
 }
 
 TEST(dualsense_controllers_have_distinct_macs)

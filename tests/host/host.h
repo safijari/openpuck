@@ -50,18 +50,12 @@ extern std::vector<Report> reports;
 Bytes lastReport(uint8_t rid);
 int16_t s16(const Bytes &data, size_t offset);
 
-// One hapticSteamRumble() call.
-struct Rumble {
-	uint16_t low, high;
-	uint8_t slot;
-};
-extern std::vector<Rumble> rumbles;
-
-// One relayEnqueue() call: a report bound for the controller over RF.
+// One report relayed to a controller over RF.
 struct Relay {
+	uint8_t slot;
 	uint8_t rid;
 	Bytes data;
-	uint8_t slot;
+	bool expectsReply;
 };
 extern std::vector<Relay> relays;
 
