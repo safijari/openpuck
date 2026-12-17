@@ -11,6 +11,7 @@
 #include "wake_hid.h"
 #include "build_info.h"
 #include "usb_tx.h"
+#include "event_queue.h"
 #include <Adafruit_TinyUSB.h>
 #include <Arduino.h>
 #include <string.h>
@@ -131,7 +132,7 @@ static Adafruit_USBD_HID hid[NSLOT];
 // ---- feature-command capture (diagnostic) ---------------------------------------------------------------
 // Log the USB feature command channel (Steam's SET/GET) to serial to see the connect handshake -- WITHOUT a
 // Serial.printf on the fragile 800B usbd task (that path can blow the stack -> LOCKUP; it's why production
-// avoids printf here). handleSet/handleGet (usbd task) push a compact record under PRIMASK; puckCmdLogDrain()
+// avoids printf here). handleSet/handleGet (usbd task) push a compact record; puckCmdLogDrain()
 // prints them from loop() context. When g_cmdCapture is on, the high-rate I45 input stream is also suppressed
 // (rf_link) so the command sequence is readable. Toggle from the console with "FC".
 bool g_cmdCapture = true;
@@ -140,39 +141,32 @@ struct FCmdRec {
 	uint8_t iface; // HID interface index = bond slot the command hit
 	uint8_t rid, cmd, len, b[10];
 };
-static FCmdRec g_fc[32];
-static volatile uint8_t g_fcHead, g_fcTail;
+// Drops the newest when full, which keeps the start of a connect handshake.
+static EventQueue<FCmdRec, 31, WhenFull::DropNewest> g_fc;
 static void fcPush(uint8_t dir, int iface, uint8_t rid, uint8_t cmd,
 		   uint8_t len, const uint8_t *b, uint8_t n)
 {
 	if (!g_cmdCapture)
 		return;
-	uint32_t pm = __get_PRIMASK();
-	__disable_irq();
-	uint8_t h = g_fcHead, nx = (uint8_t)((h + 1) & 31);
-	if (nx !=
-	    g_fcTail) { // drop-newest when full (loop drains fast); never block the usbd task
-		g_fc[h].dir = dir;
-		g_fc[h].iface = (uint8_t)iface;
-		g_fc[h].rid = rid;
-		g_fc[h].cmd = cmd;
-		g_fc[h].len = len;
-		for (uint8_t i = 0; i < 10; i++)
-			g_fc[h].b[i] = (i < n) ? b[i] : 0;
-		g_fcHead = nx;
-	}
-	__set_PRIMASK(pm);
+	g_fc.push([&](FCmdRec &r) {
+		r.dir = dir;
+		r.iface = (uint8_t)iface;
+		r.rid = rid;
+		r.cmd = cmd;
+		r.len = len;
+		for (uint8_t i = 0; i < sizeof r.b; i++)
+			r.b[i] = (i < n) ? b[i] : 0;
+	});
 }
 void puckCmdLogDrain(void)
 {
 	// boosted: runs at Steam's feature-storm rate and CDC flush enters the same TinyUSB DMA claim window
 	// as HID sends (the issue-72 livelock; see usb_tx.cpp)
 	usbTxBoost();
-	while (g_fcHead != g_fcTail) {
-		if (Serial.availableForWrite() < 70)
-			break; // don't stall loop on CDC backpressure; resume next iteration
-		FCmdRec r = g_fc[g_fcTail];
-		g_fcTail = (uint8_t)((g_fcTail + 1) & 31);
+	FCmdRec r;
+
+	// On CDC backpressure, leave the rest for the next pass instead of stalling the loop
+	while (Serial.availableForWrite() >= 70 && g_fc.pop(r)) {
 		Serial.printf("# FC %s if=%u rid=%u cmd=%02X len=%u:",
 			      r.dir ? "GET" : "SET", r.iface, r.rid, r.cmd,
 			      r.len);
@@ -339,9 +333,6 @@ static void handleSet(int slot, uint8_t rid, hid_report_type_t type,
 	if (rid == 1 && n >= 2) {
 		// (feature-1 commands -- haptics, LED, 0x87 settings, 0x9F power-off -- are captured by the
 		// general feature-SET hapLogAdd above.)
-
-		bool muted = g_resumeMs &&
-			     millis() - g_resumeMs < POST_RESUME_MUTE_MS;
 
 		// Reports in relayQuery will be forwarded to the controller if rid==1 and may be answered locally
 		// if it makes sense and rid==2.

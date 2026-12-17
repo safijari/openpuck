@@ -30,6 +30,7 @@ SOURCES = (
     "mode_sinput.cpp",
     "mode_switch_hori.cpp",
     "mode_switch_pro.cpp",
+    "puck_hid.cpp",
     "triton.cpp",
     "usb_mount.cpp",
 )

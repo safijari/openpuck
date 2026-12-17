@@ -65,6 +65,10 @@ struct Relay {
 };
 extern std::vector<Relay> relays;
 
+// Everything printed to Serial, and the space its transmit buffer reports.
+extern std::string serialOut;
+extern int serialSpace;
+
 struct UsbState {
 	uint16_t vid, pid;
 	std::string manufacturer, product;

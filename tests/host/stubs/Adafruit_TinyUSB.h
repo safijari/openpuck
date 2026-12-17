@@ -120,6 +120,7 @@ class Adafruit_USBD_Device {
 	void setSerialDescriptor(const char *str);
 	void setConfigurationAttribute(uint8_t attributes);
 	void setConfigurationMaxPower(uint16_t milliamps);
+	bool suspended();
 };
 
 extern Adafruit_USBD_Device TinyUSBDevice;
