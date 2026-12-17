@@ -1,5 +1,7 @@
 #include "host.h"
+#include <algorithm>
 #include <cstring>
+#include <flash_store.h>
 #include "lizard_map.h"
 #include "../../ReversePuckFirmware/ctrl_bonds.h"
 
@@ -58,6 +60,8 @@ TEST(config_with_stale_magic_is_ignored)
 	g_usbMode = MODE_PS5;
 	saveCfg();
 	InternalFS.files.at("/cfg.bin")[0] ^= 0xFF;
+	// A format change leaves the backup just as stale
+	host::backups.assign(host::backups.size(), 0xFF);
 	g_persistMode = false;
 	g_usbMode = MODE_STEAM;
 	loadCfg();
@@ -102,7 +106,7 @@ template <typename Save, typename Check>
 static void interruptEveryStep(int worst, Save save, Check check)
 {
 	const auto files = InternalFS.files;
-	const Bytes backup = host::backupPage;
+	const Bytes backup = host::backups;
 	unsigned start = InternalFS.steps;
 	save();
 	const int total = (int)(InternalFS.steps - start);
@@ -110,7 +114,7 @@ static void interruptEveryStep(int worst, Save save, Check check)
 	for (int failure = 0; failure <= worst; failure++)
 		for (int i = 0; i <= total; i++) {
 			InternalFS.files = files;
-			host::backupPage = backup;
+			host::backups = backup;
 			InternalFS.failure =
 				(decltype(InternalFS.failure))failure;
 			InternalFS.stepsBeforeFailure = i;
@@ -118,7 +122,7 @@ static void interruptEveryStep(int worst, Save save, Check check)
 			InternalFS.stepsBeforeFailure = -1;
 			// Only a step inside InternalFS can damage it
 			if (failure == InternalFS.POWER_CUT_MID_ERASE &&
-			    i < total && host::backupPage == backup)
+			    i < total && host::backups == backup)
 				InternalFS.files.clear();
 			check(i == total);
 			// The next save must not trip over what was left behind
@@ -175,21 +179,23 @@ TEST(interrupted_lizard_save_keeps_old_or_new)
 		});
 }
 
-TEST(interrupted_switch_pro_save_keeps_the_old_file)
+TEST(interrupted_switch_pro_save_keeps_old_or_new)
 {
 	g_swGyroLegacy = 1;
 	swProSaveCfg();
 	interruptEveryStep(
-		InternalFS.POWER_CUT,
+		InternalFS.POWER_CUT_MID_ERASE,
 		[] {
 			g_swGyroLegacy = 0;
 			swProSaveCfg();
 		},
 		[](bool finished) {
-			const Bytes &file =
-				InternalFS.files.at("/swprocfg.bin");
-			CHECK(file == Bytes({ 2, 0 }) ||
-			      (!finished && file == Bytes({ 2, 1 })));
+			const auto files = InternalFS.files;
+			g_swGyroLegacy = 2;
+			swProLoadCfg();
+			CHECK(g_swGyroLegacy == 0 ||
+			      (!finished && g_swGyroLegacy == 1));
+			InternalFS.files = files;
 		});
 }
 
@@ -246,7 +252,7 @@ TEST(damaged_bond_copy_is_restored_from_the_other)
 	memset(g_slot[1].rec, 0x33, 24);
 	saveBonds();
 	const Bytes good = InternalFS.files.at("/bonds.bin");
-	const Bytes backup = host::backupPage;
+	const Bytes backup = host::backups;
 
 	Bytes flipped = good;
 	flipped[30] ^= 1;
@@ -260,9 +266,9 @@ TEST(damaged_bond_copy_is_restored_from_the_other)
 		CHECK_EQ(g_slot[1].rec[23], 0x33);
 		CHECK(InternalFS.files.at("/bonds.bin") == good);
 	}
-	host::backupPage.assign(4096, 0xFF);
+	host::backups.assign(host::backups.size(), 0xFF);
 	loadBonds();
-	CHECK(host::backupPage == backup);
+	CHECK(host::backups == backup);
 }
 
 TEST(no_bonds_load_from_blank_or_damaged_flash)
@@ -270,9 +276,147 @@ TEST(no_bonds_load_from_blank_or_damaged_flash)
 	loadBonds();
 	CHECK_EQ(bondedSlotCount(), 0);
 	InternalFS.files["/bonds.bin"] = Bytes(60, 1);
-	host::backupPage.assign(4096, 1);
+	host::backups.assign(host::backups.size(), 1);
 	loadBonds();
 	CHECK_EQ(bondedSlotCount(), 0);
+}
+
+TEST(settings_survive_a_reformatted_filesystem)
+{
+	g_persistMode = true;
+	g_usbMode = MODE_PS5;
+	saveCfg();
+	defaultLizardMap();
+	g_lizardMap.count = 7;
+	saveLizardMap();
+	g_swGyroLegacy = 1;
+	swProSaveCfg();
+	const auto files = InternalFS.files;
+
+	InternalFS.format();
+	g_persistMode = false;
+	g_usbMode = MODE_STEAM;
+	g_swGyroLegacy = 0;
+	loadCfg();
+	// As setup() does outside desktop mode
+	CHECK(syncLizardBackup());
+	swProLoadCfg();
+	CHECK_EQ(g_usbMode, MODE_PS5);
+	CHECK_EQ(g_swGyroLegacy, 1);
+	CHECK(InternalFS.files == files);
+}
+
+TEST(settings_from_before_backups_gain_one_unchanged)
+{
+	g_persistMode = true;
+	g_usbMode = MODE_PS5;
+	saveCfg();
+	defaultLizardMap();
+	saveLizardMap();
+	swProSaveCfg();
+	const auto files = InternalFS.files;
+	const Bytes backups = host::backups;
+	host::backups.assign(host::backups.size(), 0xFF);
+
+	loadCfg();
+	syncLizardBackup();
+	swProLoadCfg();
+	CHECK(InternalFS.files == files);
+	CHECK(host::backups == backups);
+}
+
+TEST(short_config_backup_leaves_the_tail_at_its_defaults)
+{
+	g_persistMode = true;
+	g_usbMode = MODE_SINPUT;
+	g_chordDpad[0] = MODE_DINPUT;
+	saveCfg();
+	const Bytes full = InternalFS.files.at("/cfg.bin");
+	const size_t shortLen = 15 + ET_COUNT * sizeof(TypeCfg);
+	storeSave("/cfg.bin", STORE_CFG, full.data(), shortLen);
+	// Unusable, but its tail must not show through the shorter backup
+	InternalFS.files["/cfg.bin"] = full;
+	InternalFS.files["/cfg.bin"][0] ^= 0xFF;
+	g_usbMode = MODE_STEAM;
+	g_chordDpad[0] = MODE_PS3;
+
+	loadCfg();
+	CHECK_EQ(g_usbMode, MODE_SINPUT);
+	CHECK_EQ(g_chordDpad[0], MODE_PS3);
+}
+
+extern "C" void __assert_func(const char *file, int line, const char *func,
+			      const char *expr);
+
+TEST(littlefs_assertion_recovers_from_the_backups)
+{
+	g_persistMode = true;
+	g_usbMode = MODE_PS5;
+	saveCfg();
+	g_slot[0].used = true;
+	saveBonds();
+	const auto files = InternalFS.files;
+
+	bool reset = false;
+	host::expectReset = true;
+	try {
+		__assert_func("/sdk/littlefs/lfs.c", 18, "lfs_cache_read", "");
+	} catch (const host::Reset &) {
+		reset = true;
+	}
+	CHECK(reset);
+	CHECK(InternalFS.files.empty());
+
+	g_usbMode = MODE_STEAM;
+	memset(g_slot, 0, sizeof g_slot);
+	loadCfg();
+	loadBonds();
+	CHECK_EQ(g_usbMode, MODE_PS5);
+	CHECK_EQ(bondedSlotCount(), 1);
+	CHECK(InternalFS.files == files);
+}
+
+TEST(damaged_lizard_map_is_restored_not_backed_up)
+{
+	defaultLizardMap();
+	g_lizardMap.count = 7;
+	saveLizardMap();
+	const Bytes good = InternalFS.files.at("/lizard_map.bin");
+	// One 128-byte block lost, with the header intact
+	Bytes &file = InternalFS.files.at("/lizard_map.bin");
+	std::fill(file.begin() + 40, file.begin() + 168, 0xFF);
+
+	CHECK(syncLizardBackup());
+	CHECK(InternalFS.files.at("/lizard_map.bin") == good);
+	loadLizardMap();
+	CHECK_EQ(g_lizardMap.count, 7);
+}
+
+TEST(lizard_map_from_before_the_checksum_gains_one)
+{
+	defaultLizardMap();
+	saveLizardMap();
+	const Bytes good = InternalFS.files.at("/lizard_map.bin");
+	InternalFS.files["/lizard_map.bin"].resize(good.size() - 4);
+	host::backups.assign(host::backups.size(), 0xFF);
+	CHECK(syncLizardBackup());
+	CHECK(InternalFS.files.at("/lizard_map.bin") == good);
+}
+
+TEST(factory_reset_forgets_settings_and_backups)
+{
+	g_persistMode = true;
+	g_usbMode = MODE_PS5;
+	saveCfg();
+	defaultLizardMap();
+	saveLizardMap();
+	factoryErase();
+	g_persistMode = false;
+	g_usbMode = MODE_STEAM;
+	loadCfg();
+	CHECK(!g_persistMode);
+	CHECK(!syncLizardBackup());
+	CHECK(host::backups == Bytes(host::backups.size(), 0xFF));
 }
 
 TEST(factory_reset_forgets_both_bond_copies)

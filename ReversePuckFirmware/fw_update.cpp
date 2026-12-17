@@ -33,10 +33,10 @@ static inline void fwupBeat(void)
 // Image cap. Also what makes the apply copy safe from self-overlap: dst ends at most at 0x26000+0x60000 =
 // 0x86000, while the staged source starts at (0xEC000-size)&~0xFFF >= 0x8C000 -- disjoint by >=24 KiB.
 #define FWUP_MAX_IMG 0x60000UL
-static_assert(STORE_BACKUP_ADDR >= FWUP_APP_BASE + FWUP_MAX_IMG &&
+static_assert(STORE_BACKUP_BASE >= FWUP_APP_BASE + FWUP_MAX_IMG &&
 		      STORE_BACKUP_END <=
 			      ((FWUP_META - FWUP_MAX_IMG) & ~(FWUP_PAGE - 1UL)),
-	      "bond backup overlaps the application or staged firmware");
+	      "file backups overlap the application or staged firmware");
 
 // Capability tag, searched for BY THE PANEL inside any .uf2 it is about to flash: an image without this
 // exact string predates panel updates, so flashing it silently locks future updates back to UF2-DFU

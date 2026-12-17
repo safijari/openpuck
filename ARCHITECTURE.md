@@ -69,7 +69,7 @@ just points at the `OpenPuck` directory). Modules are layered low → high:
 | `config.{h,cpp}` | USB-mode definitions (`MODE_*`), persisted settings (`cfg.bin`), all runtime tunables, mode-switch persistence policy. |
 | `identity.{h,cpp}` | Unique device serial from FICR DEVICEID; the puck `0x83` attribute blob. |
 | `bonds.{h,cpp}` | The four bond slots (`g_slot`), bond persistence (`bonds.bin`), and the live link state (`g_connSlot`, `g_connReplyMs`). |
-| `../libraries/FlashStore` | Saves small files so that a failed write keeps the old one; a checksummed second copy of the bonds in a raw flash page. Shared with `ReversePuckFirmware/`. |
+| `../libraries/FlashStore` | Saves small files so that a failed write keeps the old one; a checksummed second copy in raw flash. Shared with `ReversePuckFirmware/`. |
 | `radio.{h,cpp}` | Bare-metal nRF52 `RADIO` register layer: PHY/CRC/whitening/address config (all live-tunable), `rfConfig()`/`rfSetAddr()`, the `rfrx`/`rftx` DMA buffers. |
 | `triton.{h,cpp}` | The controller's native input: report `0x45` button masks (`TB_*`) + decoders, and the shared decoded-input struct **`g_in`**. |
 | `gamepad_util.{h,cpp}` | Cross-mode helpers for building host reports: stick rescaling, Steam-trackpad → touch mapping, PlayStation-layout button packers. |
@@ -180,15 +180,18 @@ Files in the nRF52 internal LittleFS, all written through `flash_store.cpp` (tem
 
 - `cfg.bin` (`config.cpp`) — USB mode, tunables, chord assignments, persistence policy. A magic byte versions
   the layout; a mismatch falls back to clean defaults.
-- `bonds.bin` (`bonds.cpp`) — the four bond records plus a CRC-32. A second copy sits in the raw flash page at
-  `0x88000`, between the RF journal and staged updates. Whichever is valid is loaded, and the other is
-  rewritten from it.
+- `bonds.bin` (`bonds.cpp`) — the four bond records plus a CRC-32.
 - `lizard_map.bin` (`lizard_map.cpp`) and `swprocfg.bin` (`mode_switch_pro.cpp`) — desktop bindings and the
   Switch Pro motion setting.
+- `swimucal0.bin`–`swimucal3.bin` (`mode_switch_pro.cpp`) — calibration the Switch writes, per slot.
 
-Settings are still not fully power-cut safe. LittleFS blocks are 128 bytes but flash erases in 4 KB pages, so
-losing power during an erase can leave the filesystem unmountable, and `InternalFS.begin()` then reformats it.
-Only the bonds, with their copy outside it, survive that.
+LittleFS blocks are 128 bytes but flash erases in 4 KB pages, so losing power during an erase can leave the
+filesystem unmountable, and `InternalFS.begin()` then reformats it. All but the Switch calibration therefore have a
+second, checksummed copy in a raw page each at `0x88000–0x8BFFF`, between the RF journal and staged updates.
+Every boot loads whichever copy is valid and rewrites the other from it. A factory reset erases both.
+
+The same damage can instead trip a LittleFS assertion. `flash_store.cpp` overrides newlib's handler, which would
+hang every boot, to erase the filesystem and reset, so that the next boot restores it from the backups.
 
 Outside LittleFS:
 

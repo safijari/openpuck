@@ -25,20 +25,18 @@ void saveCtrlBonds()
 		data[i * BOND_LEN] = g_bond[i].used ? 1 : 0;
 		memcpy(&data[i * BOND_LEN + 1], g_bond[i].rec, 24);
 	}
-	storeSaveBacked(CTRLBOND_FILE, data, sizeof data);
+	storeSaveChecked(CTRLBOND_FILE, STORE_BONDS, data, sizeof data);
 }
 
 void loadCtrlBonds()
 {
 	uint8_t data[NBOND * BOND_LEN];
-	if (!storeLoadBacked(CTRLBOND_FILE, data, sizeof data))
+	if (!storeLoadChecked(CTRLBOND_FILE, STORE_BONDS, data, sizeof data))
 		return;
 	for (int i = 0; i < NBOND; i++) {
 		g_bond[i].used = data[i * BOND_LEN];
 		memcpy(g_bond[i].rec, &data[i * BOND_LEN + 1], 24);
 	}
-	// Restore a missing or damaged copy; writes nothing if both are good
-	saveCtrlBonds();
 }
 
 int ctrlBondMatch(const uint8_t *proteus_uuid, const uint8_t *ibex_uuid)

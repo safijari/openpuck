@@ -203,6 +203,7 @@ extern uint8_t g_swGyroLegacy;
 
 // persist g_swGyroLegacy to its flash file
 void swProSaveCfg();
+void swProLoadCfg();
 
 // RF poll cadence: 250 Hz (4000 us) -- matches the real Valve puck's rate. The controller does NOT stream
 // on its own; the puck POLLS (short frame) and the controller auto-ACKs one input frame per poll (RE air

@@ -1,6 +1,7 @@
 #include "host.h"
 #include <flash_store.h>
 #include <flash/flash_nrf5x.h>
+#include <algorithm>
 #include <Arduino.h>
 #include <cstdarg>
 #include <cstdio>
@@ -133,8 +134,12 @@ static void unexpectedReset(const char *what)
 	exit(1);
 }
 
+bool host::expectReset;
+
 void NVIC_SystemReset()
 {
+	if (host::expectReset)
+		throw host::Reset();
 	unexpectedReset("NVIC_SystemReset");
 }
 
@@ -310,47 +315,66 @@ void File::close()
 
 // ---- raw flash ----
 
-host::Bytes host::backupPage(4096, 0xFF);
+host::Bytes host::backups(STORE_BACKUP_END - STORE_BACKUP_BASE, 0xFF);
+
+// The SDK caches one page and writes it whole, when another page is needed or
+// on a flush, and only if it changed.
 static host::Bytes g_pageCache;
+static size_t g_cachedPage;
 
-static uint8_t *backupAt(host::Bytes &page, uint32_t addr, uint32_t len)
+static size_t backupOffset(uint32_t addr, uint32_t len)
 {
-	host::check(addr >= STORE_BACKUP_ADDR && addr + len <= STORE_BACKUP_END,
-		    "raw flash access inside the backup page", __FILE__,
+	host::check(addr >= STORE_BACKUP_BASE && addr + len <= STORE_BACKUP_END,
+		    "raw flash access inside the backup pages", __FILE__,
 		    __LINE__);
-	return page.data() + (addr - STORE_BACKUP_ADDR);
-}
-
-int flash_nrf5x_write(uint32_t dst, void const *src, uint32_t len)
-{
-	if (g_pageCache.empty())
-		g_pageCache = host::backupPage;
-	memcpy(backupAt(g_pageCache, dst, len), src, len);
-	return (int)len;
+	return addr - STORE_BACKUP_BASE;
 }
 
 void flash_nrf5x_flush(void)
 {
-	// The real one writes the whole page, and only if it changed
-	if (!g_pageCache.empty() && g_pageCache != host::backupPage) {
+	if (g_pageCache.empty())
+		return;
+	auto page = host::backups.begin() + g_cachedPage;
+	if (!std::equal(g_pageCache.begin(), g_pageCache.end(), page)) {
 		if (InternalFS.step())
-			host::backupPage = g_pageCache;
+			std::copy(g_pageCache.begin(), g_pageCache.end(), page);
 		else
-			host::backupPage.assign(4096, 0xFF);
+			std::fill(page, page + 4096, 0xFF);
 	}
 	g_pageCache.clear();
 }
 
+int flash_nrf5x_write(uint32_t dst, void const *src, uint32_t len)
+{
+	size_t offset = backupOffset(dst, len);
+	size_t page = offset & ~(size_t)4095;
+	host::check(offset + len <= page + 4096, "write within one page",
+		    __FILE__, __LINE__);
+	if (g_pageCache.empty() || g_cachedPage != page) {
+		flash_nrf5x_flush();
+		g_cachedPage = page;
+		g_pageCache.assign(host::backups.begin() + page,
+				   host::backups.begin() + page + 4096);
+	}
+	memcpy(&g_pageCache[offset - page], src, len);
+	return (int)len;
+}
+
 int flash_nrf5x_read(void *dst, uint32_t src, uint32_t len)
 {
-	memcpy(dst, backupAt(host::backupPage, src, len), len);
+	memcpy(dst, host::backups.data() + backupOffset(src, len), len);
 	return (int)len;
 }
 
 bool flash_nrf5x_erase(uint32_t addr)
 {
-	backupAt(host::backupPage, addr, 4096);
-	host::backupPage.assign(4096, 0xFF);
+	// Any page of InternalFS takes the whole filesystem with it
+	if (addr >= 0xED000 && addr < 0xF4000) {
+		InternalFS.files.clear();
+		return true;
+	}
+	auto page = host::backups.begin() + backupOffset(addr, 4096);
+	std::fill(page, page + 4096, 0xFF);
 	return true;
 }
 

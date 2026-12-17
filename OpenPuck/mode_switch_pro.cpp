@@ -36,17 +36,17 @@ void swProSaveCfg()
 	// ver 0x02 = [ver][gyroLegacy]. ver 0x01 was [ver][rate][gyroScale x10]; both knobs are gone, so such a
 	// file is simply ignored on load (defaults win) rather than migrated.
 	uint8_t b[2] = { 0x02, g_swGyroLegacy };
-	storeSave(SWPRO_CFG_FILE, b, sizeof b);
+	storeSave(SWPRO_CFG_FILE, STORE_SWPRO, b, sizeof b);
 }
-static void swProLoadCfg()
+static bool swProCfgValid(const uint8_t *data, size_t len)
 {
-	File f(InternalFS);
+	return len == 2 && data[0] == 0x02;
+}
+void swProLoadCfg()
+{
 	uint8_t b[2];
-	if (f.open(SWPRO_CFG_FILE, FILE_O_READ)) {
-		if (f.read(b, 2) == 2 && b[0] == 0x02)
-			g_swGyroLegacy = b[1] ? 1 : 0;
-		f.close();
-	}
+	if (storeLoad(SWPRO_CFG_FILE, STORE_SWPRO, b, sizeof b, swProCfgValid))
+		g_swGyroLegacy = b[1] ? 1 : 0;
 }
 
 static const uint8_t SWPRO_HID_DESC[] = {
@@ -632,12 +632,7 @@ static void saveUserCal(uint8_t slot)
 {
 	char fn[16];
 	swCalFileName(slot, fn);
-	InternalFS.remove(fn);
-	File f(InternalFS);
-	if (f.open(fn, FILE_O_WRITE)) {
-		f.write(g_userCal[slot], sizeof g_userCal[slot]);
-		f.close();
-	}
+	storeSaveFile(fn, g_userCal[slot], sizeof g_userCal[slot]);
 }
 // jcSpiWrite runs in the USB ISR (via jcSet). NEVER do flash I/O here -- a blocking LittleFS erase/write in the
 // interrupt wedges USB + the RF poll and corrupts state (device drops into a bad state needing a replug). Only
@@ -920,7 +915,6 @@ void SwitchProController::beginPool()
 	for (uint8_t s = 0; s < NSLOT; s++)
 		hdrReset(s);
 	loadUserCal();
-	swProLoadCfg();
 	initJcMacs();
 	uint8_t pool = maxSlots();
 	for (uint8_t s = 0; s < pool; s++) {

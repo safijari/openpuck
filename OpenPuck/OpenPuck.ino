@@ -160,8 +160,12 @@ void setup()
 	// g_lizardMap.count stays 0 and lizard produces no keyboard/mouse output at all.)
 	if (g_usbMode == MODE_LIZARD)
 		loadLizardMap();
-	else
+	else {
 		defaultLizardMap();
+		syncLizardBackup();
+	}
+	// In every mode, so the panel shows the saved value and it gets a backup
+	swProLoadCfg();
 	// regenerate per-slot session addresses from each bond UUID (deterministic, stable across reboots)
 	for (int s = 0; s < NSLOT; s++)
 		if (g_slot[s].used)
