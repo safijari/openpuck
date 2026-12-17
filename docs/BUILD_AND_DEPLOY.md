@@ -66,12 +66,13 @@ make build EXTRA_FLAGS="-DOPK_LOG=1"                  # add your own defines
 make build FQBN=adafruit:nrf52:somethingelse          # a different nRF52840 board
 ```
 
-**Calling `arduino-cli` directly** instead of `make`? Supply both the USB defines and
-all three linker wrappers. Compile-time checks guard the USB defines; they do not
+**Calling `arduino-cli` directly** instead of `make`? Run it from the repository
+root so `--libraries` finds the code shared between sketches, and supply both the USB
+defines and all three linker wrappers. Compile-time checks guard the USB defines; they do not
 replace the required linker flags:
 
 ```bash
-arduino-cli compile -b adafruit:nrf52:feather52840 --build-property "build.extra_flags=-DNRF52840_XXAA {build.flags.usb} -DCFG_TUD_HID=6 -DCFG_TUD_TASK_QUEUE_SZ=512 -DCFG_TUD_VENDOR_TX_BUFSIZE=256" --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=tud_vendor_control_xfer_cb -Wl,--wrap=tud_descriptor_string_cb -Wl,--wrap=usbd_control_xfer_cb" OpenPuck
+arduino-cli compile --libraries libraries -b adafruit:nrf52:feather52840 --build-property "build.extra_flags=-DNRF52840_XXAA {build.flags.usb} -DCFG_TUD_HID=6 -DCFG_TUD_TASK_QUEUE_SZ=512 -DCFG_TUD_VENDOR_TX_BUFSIZE=256" --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=tud_vendor_control_xfer_cb -Wl,--wrap=tud_descriptor_string_cb -Wl,--wrap=usbd_control_xfer_cb" OpenPuck
 ```
 
 The wrappers route vendor control requests, preserve the full 178-byte Xbox

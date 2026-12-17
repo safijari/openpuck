@@ -9,6 +9,7 @@
 #include "usb_mount.h"
 #include "usb_tx.h"
 #include <Adafruit_TinyUSB.h>
+#include <flash_store.h>
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
 #include <Arduino.h>
@@ -35,12 +36,7 @@ void swProSaveCfg()
 	// ver 0x02 = [ver][gyroLegacy]. ver 0x01 was [ver][rate][gyroScale x10]; both knobs are gone, so such a
 	// file is simply ignored on load (defaults win) rather than migrated.
 	uint8_t b[2] = { 0x02, g_swGyroLegacy };
-	InternalFS.remove(SWPRO_CFG_FILE);
-	File f(InternalFS);
-	if (f.open(SWPRO_CFG_FILE, FILE_O_WRITE)) {
-		f.write(b, sizeof b);
-		f.close();
-	}
+	storeSave(SWPRO_CFG_FILE, b, sizeof b);
 }
 static void swProLoadCfg()
 {

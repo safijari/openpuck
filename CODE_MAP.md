@@ -113,7 +113,7 @@ re-add wake mouse + `g_active->mountSlots(k)` + WebUSB in locked instance order,
 - **`g_dirty`** (`volatile`) — set by `handleSet` (usbd) when a bond is written; consumed
   by `loop()` → `saveBonds()` (defers flash off the usbd task).
 - `g_pairing` — set by `handleSet` 0xAD.
-- `loadBonds`/`saveBonds` — `/bonds.bin` LittleFS, loop context.
+- `loadBonds`/`saveBonds` — `/bonds.bin` + a raw copy at `0x88000` via `flash_store.cpp`, loop context.
 
 ---
 

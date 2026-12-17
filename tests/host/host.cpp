@@ -1,4 +1,6 @@
 #include "host.h"
+#include <flash_store.h>
+#include <flash/flash_nrf5x.h>
 #include <Arduino.h>
 #include <cstdarg>
 #include <cstdio>
@@ -216,9 +218,35 @@ bool Adafruit_LittleFS::format()
 	return true;
 }
 
+bool Adafruit_LittleFS::step()
+{
+	if (stepsBeforeFailure == 0) {
+		if (failure == FAIL_ONCE)
+			stepsBeforeFailure = -1;
+		return false;
+	}
+	if (stepsBeforeFailure > 0)
+		stepsBeforeFailure--;
+	steps++;
+	return true;
+}
+
 bool Adafruit_LittleFS::remove(char const *path)
 {
-	return files.erase(path) != 0;
+	return files.count(path) && step() && files.erase(path) != 0;
+}
+
+bool Adafruit_LittleFS::rename(char const *from, char const *to)
+{
+	// The real one can corrupt the directory; see flash_store.cpp
+	host::check(files.count(to), "rename onto an existing file", __FILE__,
+		    __LINE__);
+	if (!files.count(from) || !step())
+		return false;
+	std::vector<uint8_t> data = files[from];
+	files.erase(from);
+	files[to] = data;
+	return true;
 }
 
 namespace Adafruit_LittleFS_Namespace
@@ -232,24 +260,26 @@ bool File::open(char const *path, uint8_t mode)
 {
 	_open = false;
 	_writable = mode == FILE_O_WRITE;
+	_dirty = false;
 	if (!_writable && !_fs.files.count(path))
+		return false;
+	if (_writable && !_fs.files.count(path) && !_fs.step())
 		return false;
 	_path = path;
 	// The real FILE_O_WRITE appends, so a save that forgets to remove the
 	// old file first must fail here too.
-	_pos = _writable ? _fs.files[path].size() : 0;
+	_pending = _fs.files[path];
+	_pos = _writable ? _pending.size() : 0;
 	_open = true;
 	return true;
 }
 
 size_t File::write(uint8_t const *buf, size_t len)
 {
-	if (!_open || !_writable)
+	if (!_open || !_writable || !_fs.step())
 		return 0;
-	std::vector<uint8_t> &data = _fs.files[_path];
-	if (data.size() < _pos + len)
-		data.resize(_pos + len);
-	memcpy(data.data() + _pos, buf, len);
+	_pending.insert(_pending.end(), buf, buf + len);
+	_dirty = true;
 	_pos += len;
 	return len;
 }
@@ -270,8 +300,58 @@ int File::read(void *buf, uint16_t len)
 
 void File::close()
 {
+	// As on the board, data reaches the file only here, and a failure to
+	// put it there goes unreported.
+	if (_open && _dirty && _fs.step())
+		_fs.files[_path] = _pending;
 	_open = false;
 }
+}
+
+// ---- raw flash ----
+
+host::Bytes host::backupPage(4096, 0xFF);
+static host::Bytes g_pageCache;
+
+static uint8_t *backupAt(host::Bytes &page, uint32_t addr, uint32_t len)
+{
+	host::check(addr >= STORE_BACKUP_ADDR && addr + len <= STORE_BACKUP_END,
+		    "raw flash access inside the backup page", __FILE__,
+		    __LINE__);
+	return page.data() + (addr - STORE_BACKUP_ADDR);
+}
+
+int flash_nrf5x_write(uint32_t dst, void const *src, uint32_t len)
+{
+	if (g_pageCache.empty())
+		g_pageCache = host::backupPage;
+	memcpy(backupAt(g_pageCache, dst, len), src, len);
+	return (int)len;
+}
+
+void flash_nrf5x_flush(void)
+{
+	// The real one writes the whole page, and only if it changed
+	if (!g_pageCache.empty() && g_pageCache != host::backupPage) {
+		if (InternalFS.step())
+			host::backupPage = g_pageCache;
+		else
+			host::backupPage.assign(4096, 0xFF);
+	}
+	g_pageCache.clear();
+}
+
+int flash_nrf5x_read(void *dst, uint32_t src, uint32_t len)
+{
+	memcpy(dst, backupAt(host::backupPage, src, len), len);
+	return (int)len;
+}
+
+bool flash_nrf5x_erase(uint32_t addr)
+{
+	backupAt(host::backupPage, addr, 4096);
+	host::backupPage.assign(4096, 0xFF);
+	return true;
 }
 
 // ---- USB device ----

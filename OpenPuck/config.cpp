@@ -1,4 +1,5 @@
 #include "config.h"
+#include <flash_store.h>
 #include "rf_link.h" // g_rxWin (poll RX window persisted here)
 #include "haptics.h" // g_hapticBlockOn, g_hapticBlockMs
 #include <Adafruit_LittleFS.h>
@@ -162,12 +163,7 @@ void saveCfg()
 		c.padStick[i][0] = g_padStickCfg[i][0];
 		c.padStick[i][1] = g_padStickCfg[i][1];
 	}
-	InternalFS.remove(CFG_FILE);
-	File f(InternalFS);
-	if (f.open(CFG_FILE, FILE_O_WRITE)) {
-		f.write((uint8_t *)&c, sizeof c);
-		f.close();
-	}
+	storeSave(CFG_FILE, &c, sizeof c);
 }
 
 void loadCfg()
@@ -303,6 +299,9 @@ void factoryErase()
 {
 	// ensure mounted before we reformat (no-op if already up)
 	InternalFS.begin();
+	// Backup first: if interrupted the other way round, the next boot would
+	// restore the pairings from it.
+	storeEraseBackup();
 	InternalFS.format();
 }
 

@@ -14,6 +14,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests" / "host"
 FIRMWARE = ROOT / "OpenPuck"
+DONGLE = ROOT / "ReversePuckFirmware"
+FLASH_STORE = ROOT / "libraries" / "FlashStore" / "src"
 
 # Production sources under test, compiled unmodified. host.cpp stands in for
 # everything else they link against.
@@ -45,13 +47,15 @@ TEST_TIMEOUT_S = 30
 
 def compile_all(cxx, flags, build):
     sources = [FIRMWARE / name for name in SOURCES]
+    sources += [DONGLE / "ctrl_bonds.cpp", FLASH_STORE / "flash_store.cpp"]
     sources += sorted(TESTS.glob("*.cpp"))
 
     def compile_one(source):
         obj = build / (source.name + ".o")
         command = cxx + ["-std=c++17"] + flags + [
             "-I" + str(TESTS / "stubs"), "-I" + str(TESTS),
-            "-I" + str(FIRMWARE), "-c", str(source), "-o", str(obj)]
+            "-I" + str(FIRMWARE), "-I" + str(FLASH_STORE),
+            "-c", str(source), "-o", str(obj)]
         result = subprocess.run(command, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
         return source, obj, result

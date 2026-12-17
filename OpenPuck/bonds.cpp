@@ -1,7 +1,6 @@
 #include "bonds.h"
-#include <Adafruit_LittleFS.h>
-#include <InternalFileSystem.h>
-using namespace Adafruit_LittleFS_Namespace;
+#include <flash_store.h>
+#include <string.h>
 
 Slot g_slot[NSLOT];
 unsigned long g_connReplyMs[NSLOT] = { 0 };
@@ -9,6 +8,9 @@ volatile bool g_dirty = false;
 bool g_pairing = false;
 
 #define BOND_FILE "/bonds.bin"
+
+// On flash, each slot is [used][rec 24]
+#define BOND_LEN 25
 
 bool recEmpty(const uint8_t *r)
 {
@@ -20,30 +22,25 @@ bool recEmpty(const uint8_t *r)
 
 void saveBonds()
 {
-	InternalFS.remove(BOND_FILE);
-	File f(InternalFS);
-	if (f.open(BOND_FILE, FILE_O_WRITE)) {
-		for (int i = 0; i < NSLOT; i++) {
-			uint8_t u = g_slot[i].used ? 1 : 0;
-			f.write(&u, 1);
-			f.write(g_slot[i].rec, 24);
-		}
-		f.close();
+	uint8_t data[NSLOT * BOND_LEN];
+	for (int i = 0; i < NSLOT; i++) {
+		data[i * BOND_LEN] = g_slot[i].used ? 1 : 0;
+		memcpy(&data[i * BOND_LEN + 1], g_slot[i].rec, 24);
 	}
+	storeSaveBacked(BOND_FILE, data, sizeof data);
 }
 
 void loadBonds()
 {
-	File f(InternalFS);
-	if (f.open(BOND_FILE, FILE_O_READ))
-		for (int i = 0; i < NSLOT; i++) {
-			uint8_t u = 0;
-			if (f.read(&u, 1) == 1) {
-				g_slot[i].used = u;
-				f.read(g_slot[i].rec, 24);
-			}
-		}
-	f.close();
+	uint8_t data[NSLOT * BOND_LEN];
+	if (!storeLoadBacked(BOND_FILE, data, sizeof data))
+		return;
+	for (int i = 0; i < NSLOT; i++) {
+		g_slot[i].used = data[i * BOND_LEN];
+		memcpy(g_slot[i].rec, &data[i * BOND_LEN + 1], 24);
+	}
+	// Restore a missing or damaged copy; writes nothing if both are good
+	saveBonds();
 }
 
 int bondedSlotCount()

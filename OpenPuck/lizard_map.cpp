@@ -1,4 +1,5 @@
 #include "lizard_map.h"
+#include <flash_store.h>
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
 #include <string.h>
@@ -145,15 +146,9 @@ void defaultLizardMap()
 
 void saveLizardMap()
 {
-	InternalFS.remove(LZ_FILE);
-	File f(InternalFS);
-	if (!f.open(LZ_FILE, FILE_O_WRITE))
-		return;
 	uint8_t hdr[3] = { LZ_MAGIC, LZ_VERSION, g_lizardMap.count };
-	f.write(hdr, 3);
-	f.write((uint8_t *)g_lizardMap.bindings,
-		g_lizardMap.count * sizeof(LizardBinding));
-	f.close();
+	storeSave(LZ_FILE, hdr, sizeof hdr, g_lizardMap.bindings,
+		  g_lizardMap.count * sizeof(LizardBinding));
 }
 
 void loadLizardMap()

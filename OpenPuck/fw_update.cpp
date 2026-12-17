@@ -4,6 +4,7 @@
 #include "fw_update.h"
 #include "rf_journal_layout.h"
 #include "fault_diag.h"
+#include <flash_store.h>
 #include <Arduino.h>
 #include <string.h>
 
@@ -30,6 +31,10 @@ static_assert(FWUP_MAX_IMG == 0x60000UL,
 static_assert(RF_CHANNEL_JOURNAL_END <=
 		      ((FWUP_META - FWUP_MAX_IMG) & ~(FWUP_PAGE - 1UL)),
 	      "RF journal overlaps staged WebUSB firmware storage");
+static_assert(STORE_BACKUP_ADDR >= RF_CHANNEL_JOURNAL_END &&
+		      STORE_BACKUP_END <=
+			      ((FWUP_META - FWUP_MAX_IMG) & ~(FWUP_PAGE - 1UL)),
+	      "bond backup overlaps the RF journal or staged firmware");
 
 // Capability tag, searched for BY THE PANEL inside any .uf2 it is about to flash: an image without this
 // exact string predates panel updates, so flashing it silently locks future updates back to UF2-DFU

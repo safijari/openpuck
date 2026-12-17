@@ -59,6 +59,9 @@ struct Relay {
 };
 extern std::vector<Relay> relays;
 
+// The flash page outside InternalFS holding the second copy of the pairings.
+extern Bytes backupPage;
+
 // Everything printed to Serial, and the space its transmit buffer reports.
 extern std::string serialOut;
 extern int serialSpace;

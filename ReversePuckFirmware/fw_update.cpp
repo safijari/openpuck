@@ -6,6 +6,7 @@
 // that the dongle has no fault_diag module: the loop-heartbeat that the puck fed via faultDiagBeat() during
 // the long full-image CRC is here a bare watchdog reload (fwupBeat), which is all that call site needs. ***
 #include "fw_update.h"
+#include <flash_store.h>
 #include <Arduino.h>
 
 // Feed the hardware watchdog during the multi-hundred-ms flash CRC so the ~8 s WDT (armed in setup()) never
@@ -32,6 +33,10 @@ static inline void fwupBeat(void)
 // Image cap. Also what makes the apply copy safe from self-overlap: dst ends at most at 0x26000+0x60000 =
 // 0x86000, while the staged source starts at (0xEC000-size)&~0xFFF >= 0x8C000 -- disjoint by >=24 KiB.
 #define FWUP_MAX_IMG 0x60000UL
+static_assert(STORE_BACKUP_ADDR >= FWUP_APP_BASE + FWUP_MAX_IMG &&
+		      STORE_BACKUP_END <=
+			      ((FWUP_META - FWUP_MAX_IMG) & ~(FWUP_PAGE - 1UL)),
+	      "bond backup overlaps the application or staged firmware");
 
 // Capability tag, searched for BY THE PANEL inside any .uf2 it is about to flash: an image without this
 // exact string predates panel updates, so flashing it silently locks future updates back to UF2-DFU

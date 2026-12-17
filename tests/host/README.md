@@ -50,6 +50,9 @@ To act as the WebUSB panel, set `host::panelConnected` and call
 transmit FIFO fails the test, because on the board it can hang the loop.
 To start from existing flash contents, fill `InternalFS.files` before booting.
 
+To make a save fail partway, set `InternalFS.stepsBeforeFailure` and
+`InternalFS.failure`.
+
 To cover another production file, add it to `SOURCES` in `tools/test-host.py`
 and remove whatever `host.cpp` was faking in its place.
 
