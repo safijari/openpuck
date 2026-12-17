@@ -409,6 +409,12 @@ static void handleSet(int slot, uint8_t rid, hid_report_type_t type,
 		// GET(rid=1), seeing pendingQueryCmd==0, would silently hand Steam stale/wrong data instead of
 		// a defined answer. Same echo shape the old always-run `default:` switch case used.
 		if (!queryArmed) {
+			// This answer replaces whatever the host asked before. If that query's reply was lost,
+			// its pending flag would stall every later GET(rid=1), hiding this answer. Commands
+			// with no answer (haptics, settings) must keep the flag: one can land between a query
+			// and its GET, and dropping the reply then would hand the host this echo instead.
+			if (relayQuery || localAnswer)
+				S.pendingQueryCmd = 0;
 			S.resp[0] = cmd;
 			S.resp[1] = len;
 			if (pln)
