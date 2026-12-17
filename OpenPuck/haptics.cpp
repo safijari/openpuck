@@ -5,6 +5,7 @@
 #include "usb_tx.h" // usbTxBoost/Unboost -- flood-rate CDC prints share the dcd DMA claim window
 #include "puck_hid.h" // puckNotePowerOff() -- hold a powered-off slot disconnected to Steam
 #include "steam_commands.h"
+#include "event_queue.h"
 
 #include "fault_diag.h" // faultDiagTrace() -- flight recorder
 // USBDevice.suspended() -> autonomous controller power-off on host sleep
@@ -104,6 +105,12 @@ static inline uint8_t rqNext(uint8_t i)
 // watchdog recovers (an invisible "watchdog (hang)" -- the live stall monitor can't see it because the SOF
 // IRQ is dead). The cap turns that into a logged, recovered event instead of a hang. Surfaced on the panel.
 volatile uint16_t g_ringFault = 0;
+
+void eventQueueFault()
+{
+	g_ringFault++;
+	faultDiagTrace(FR_RINGF, g_ringFault);
+}
 
 bool relayPending()
 {

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "event_queue.h"
 #include "fault_diag.h"
 #include "haptics.h"
 #include "identity.h"
@@ -107,6 +108,25 @@ unsigned long millis()
 unsigned long micros()
 {
 	return nowMs * 1000;
+}
+
+// ---- interrupt mask ----
+
+static uint32_t primask;
+
+uint32_t __get_PRIMASK()
+{
+	return primask;
+}
+
+void __disable_irq()
+{
+	primask = 1;
+}
+
+void __set_PRIMASK(uint32_t mask)
+{
+	primask = mask;
 }
 
 // ---- flash ----
@@ -322,6 +342,13 @@ bool relayEnqueue(uint8_t rid, const uint8_t *payload, uint8_t len, bool,
 {
 	host::relays.push_back({ rid, { payload, payload + len }, slot });
 	return true;
+}
+
+volatile uint16_t g_ringFault;
+
+void eventQueueFault()
+{
+	g_ringFault++;
 }
 
 void faultDiagTrace(uint8_t, uint16_t)
