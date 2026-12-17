@@ -684,12 +684,14 @@ static void xboxOgBuildReport(XboxOgInputReport &report, const uint8_t *raw)
 		xboxOgApplyRemap(report, g_qamMap);
 
 	// Raw-report offsets, not slotSticks(): like mode_xinput this mode decodes 0x45 in place and never
-	// touches g_in. 16/18 = left pad X/Y, 22/24 = right pad X/Y.
+	// touches g_in. 16/18 = left pad X/Y, 22/24 = right pad X/Y (+2 in 0x47).
 	int16_t lx = (int16_t)s16off(raw, 8), ly = (int16_t)s16off(raw, 10),
 		rx = (int16_t)s16off(raw, 12), ry = (int16_t)s16off(raw, 14);
-	padStickBlend(buttons, (int16_t)s16off(raw, 16),
-		      (int16_t)s16off(raw, 18), (int16_t)s16off(raw, 22),
-		      (int16_t)s16off(raw, 24), &lx, &ly, &rx, &ry);
+	int pad = tritonPadShift(raw[0]);
+	padStickBlend(buttons, (int16_t)s16off(raw, 16 + pad),
+		      (int16_t)s16off(raw, 18 + pad),
+		      (int16_t)s16off(raw, 22 + pad),
+		      (int16_t)s16off(raw, 24 + pad), &lx, &ly, &rx, &ry);
 	le16(reinterpret_cast<uint8_t *>(&report.left_x), lx);
 	le16(reinterpret_cast<uint8_t *>(&report.left_y), ly);
 	le16(reinterpret_cast<uint8_t *>(&report.right_x), rx);
@@ -765,8 +767,7 @@ void XboxOgController::onReport45(int slot, const uint8_t *rep, bool fresh,
 {
 	(void)fresh;
 	if (!rep || slot < 0 || slot >= NSLOT || bodyTlen < 18 ||
-	    (rep[0] != 0x45 && rep[0] != 0x42) ||
-	    g_xboxOgSlot.bond_slot != slot)
+	    !tritonIsInput(rep[0]) || g_xboxOgSlot.bond_slot != slot)
 		return;
 
 	uint32_t generation = g_xboxOgGeneration;

@@ -45,19 +45,20 @@ not
 uint8_t g_connType = 0xE7; // 0xE7 selects the protocol-version handshake ...
 ```
 
-Short trailing comments that fit within 80 columns are fine. The lint
-(`make lint`) enforces only the column rule; the rest is on you and review.
+Short trailing comments that fit within 80 columns are fine. CI does not check
+this; it is on you and review.
 
 ## Before pushing
 
 ```sh
 make format   # auto-format (kernel style)
-make check    # what CI gates on: format-check + trailing-comment lint
+make check    # format-check, gated by CI
 make test     # native firmware tests, also gated by CI
 ```
 
-CI rejects a PR immediately if either fails. The lint lives in
-`tools/check-trailing-comments.py`.
+CI rejects a PR immediately if either fails.
+To check new trailing comments, run `tools/check-trailing-comments.py` on the
+files you changed; older code still has violations.
 
 ## Build / compile-check (no hardware needed)
 

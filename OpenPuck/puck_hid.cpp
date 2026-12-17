@@ -315,7 +315,9 @@ static void handleSet(int slot, uint8_t rid, hid_report_type_t type,
 	// Disable lizard if requested by host.
 	if (cmd == IBEX_CMD_SET_SETTINGS_VALUES) {
 		// Host sent a settings write. Check if this is a write with the lizard suppression tag.
-		for (int off = 0; off <= len; off += 3) {
+		// `len` is the host's claim; only `pln` payload bytes actually arrived.
+		uint16_t avail = len < pln ? len : pln;
+		for (uint16_t off = 0; off + 3 <= avail; off += 3) {
 			uint8_t settings_key = pl[off];
 			uint16_t settings_val = pl[off + 1] + 256 * pl[off + 2];
 			if (settings_key == SETTING_LIZARD_MODE &&
@@ -409,6 +411,12 @@ static void handleSet(int slot, uint8_t rid, hid_report_type_t type,
 		// GET(rid=1), seeing pendingQueryCmd==0, would silently hand Steam stale/wrong data instead of
 		// a defined answer. Same echo shape the old always-run `default:` switch case used.
 		if (!queryArmed) {
+			// This answer replaces whatever the host asked before. If that query's reply was lost,
+			// its pending flag would stall every later GET(rid=1), hiding this answer. Commands
+			// with no answer (haptics, settings) must keep the flag: one can land between a query
+			// and its GET, and dropping the reply then would hand the host this echo instead.
+			if (relayQuery || localAnswer)
+				S.pendingQueryCmd = 0;
 			S.resp[0] = cmd;
 			S.resp[1] = len;
 			if (pln)
@@ -944,10 +952,11 @@ void SteamPuckController::task()
 				// leaving lizard -> release held desktop keyboard/mouse/consumer
 				rfLizardRelease(&hid[0], &hid[0], 0x40, 0x41);
 			} else {
-				// leaving gamepad-forward -> release held 0x45 buttons/sticks/triggers on every slot
+				// leaving gamepad-forward -> release held 0x45 buttons/sticks/triggers on every slot.
+				// No ready() check: this edge fires once, and usbTxHid queues while the endpoint is busy.
 				static const uint8_t neutral45[45] = { 0 };
 				for (int s = 0; s < NSLOT; s++)
-					if (g_slot[s].used && hid[s].ready())
+					if (g_slot[s].used)
 						usbTxHid(&hid[s], 0x45,
 							 neutral45,
 							 sizeof neutral45);
@@ -1058,8 +1067,8 @@ void SteamPuckController::task()
 			last43[s] = millis();
 		}
 	}
-	// Reset edge state for slots that are no longer used/ready (so a re-bond sees a fresh edge).
+	// Preserve connection edges while the endpoint is transiently busy.
 	for (int s = 0; s < NSLOT; s++)
-		if (!g_slot[s].used || !hid[s].ready())
+		if (!g_slot[s].used || !USBDevice.mounted())
 			usbConn[s] = false;
 }

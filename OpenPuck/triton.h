@@ -78,6 +78,17 @@ static inline uint32_t btnsOf(const uint8_t *r)
 	return (uint32_t)r[2] | ((uint32_t)r[3] << 8) | ((uint32_t)r[4] << 16) |
 	       ((uint32_t)r[5] << 24);
 }
+// Input report ids: 0x45 legacy, 0x42 extended, 0x47 timestamped.
+static inline bool tritonIsInput(uint8_t rid)
+{
+	return rid == 0x45 || rid == 0x42 ||
+	       rid == OPK_TRITON_REPORT_STATE_TIMESTAMP;
+}
+// 0x47 inserts a 16-bit trackpad timestamp ahead of the pad fields, moving them up two bytes.
+static inline int tritonPadShift(uint8_t rid)
+{
+	return rid == OPK_TRITON_REPORT_STATE_TIMESTAMP ? 2 : 0;
+}
 // report 0x45 IMU offsets (PROTOCOL.md §8): accel @0x22, gyro @0x28 from report start.
 void imuFrom45(const uint8_t *r, int16_t *ax, int16_t *ay, int16_t *az,
 	       int16_t *gx, int16_t *gy, int16_t *gz);

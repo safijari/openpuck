@@ -3602,7 +3602,9 @@ uint8_t rfConnTx(uint8_t ch, uint8_t s1, const uint8_t *payload, uint8_t plen,
 										2000u) {
 									offFired[g_curSlot] =
 										true;
-									hapticSendShutdown();
+									hapticSendShutdown(
+										(uint8_t)
+											g_curSlot);
 								}
 								if (g_usbMode !=
 								    MODE_STEAM) {

@@ -436,9 +436,10 @@ static void rfXboxGamepad(uint8_t slot, uint32_t generation, const uint8_t *r)
 	}
 	int16_t lx = (int16_t)s16off(r, 8), ly = (int16_t)s16off(r, 10),
 		rx = (int16_t)s16off(r, 12), ry = (int16_t)s16off(r, 14);
-	padStickBlend(b, (int16_t)s16off(r, 16), (int16_t)s16off(r, 18),
-		      (int16_t)s16off(r, 22), (int16_t)s16off(r, 24), &lx, &ly,
-		      &rx, &ry);
+	int p = tritonPadShift(r[0]);
+	padStickBlend(b, (int16_t)s16off(r, 16 + p), (int16_t)s16off(r, 18 + p),
+		      (int16_t)s16off(r, 22 + p), (int16_t)s16off(r, 24 + p),
+		      &lx, &ly, &rx, &ry);
 	xinputSend(slot, generation, btn, lt, rt, lx, ly, rx, ry);
 }
 
@@ -498,8 +499,8 @@ void XboxController::begin()
 void XboxController::onReport45(int slot, const uint8_t *rep, bool fresh,
 				uint8_t bodyTlen)
 {
-	if (slot < 0 || slot >= NSLOT || !rep || bodyTlen < 26 ||
-	    (rep[0] != 0x45 && rep[0] != 0x42))
+	if (slot < 0 || slot >= NSLOT || !rep || !tritonIsInput(rep[0]) ||
+	    bodyTlen < 26 + tritonPadShift(rep[0]))
 		return;
 	unsigned long now = millis();
 	xiDisconnect(now);

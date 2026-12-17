@@ -570,6 +570,48 @@ static bool webusbSendRfStatus()
 	return true;
 }
 
+// ---- lizard map frame (0xAA) ----
+// Up to 770 B, so unlike the other frames it can never fit the FIFO whole. A plain usb_web.write() would spin
+// in loop() until the panel read it all, and a panel that stopped reading meant a watchdog reset. Send it in
+// FIFO-sized pieces from the drain instead.
+static uint8_t g_lizTx[2 + LZ_MAX_BINDINGS * 24];
+static uint16_t g_lizTxLen = 0, g_lizTxOff = 0; // len 0 = idle
+static unsigned long g_lizTxMs = 0; // last progress
+
+// The panel stopped reading: give up on the rest so later commands and frames are not held back forever.
+#define LIZ_TX_STALL_MS 1000u
+
+static void webusbLizardStart(uint16_t len)
+{
+	g_lizTxOff = 0;
+	g_lizTxLen = len;
+	g_lizTxMs = millis();
+}
+
+// True while a frame is unfinished; nothing else may be written then, or it would land inside the frame.
+static bool webusbLizardDrain()
+{
+	if (!g_lizTxLen)
+		return false;
+	uint32_t room = tud_vendor_write_available();
+	uint16_t left = g_lizTxLen - g_lizTxOff;
+	uint16_t n = room < left ? (uint16_t)room : left;
+	if (!usb_web.connected() ||
+	    (!n && millis() - g_lizTxMs > LIZ_TX_STALL_MS)) {
+		g_lizTxLen = 0;
+		return false;
+	}
+	if (n) {
+		usb_web.write(g_lizTx + g_lizTxOff, n);
+		usb_web.flush();
+		g_lizTxOff += n;
+		g_lizTxMs = millis();
+		if (g_lizTxOff == g_lizTxLen)
+			g_lizTxLen = 0;
+	}
+	return g_lizTxLen != 0;
+}
+
 static void webusbSofDrain(void)
 {
 	// If loop() has stopped beating, it's wedged -- keep pushing the blob (which carries the live stuck stage)
@@ -591,6 +633,8 @@ static void webusbSofDrain(void)
 		usb_web.flush();
 		g_fwupAckPend = false;
 	}
+	if (webusbLizardDrain())
+		return;
 	if (g_blobRequest) {
 		g_blobRequest = false;
 		webusbSendBlob();
@@ -686,8 +730,7 @@ static void webusbSendLizard()
 	uint8_t count = g_lizardMap.count;
 	if (count > LZ_MAX_BINDINGS)
 		count = LZ_MAX_BINDINGS;
-	// static (not stack): 514 B is large for the USB task stack, and webusbPoll is single-threaded.
-	static uint8_t f[2 + LZ_MAX_BINDINGS * 16];
+	uint8_t *f = g_lizTx;
 	// 0xAA, NOT 0xA7/0xA8: main claimed 0xA7 (bond export) and 0xA8 (flight recorder), plus 0xA9 (wedge
 	// reporter) and 0xAB (fwup ack) -- 0xAA is the free device->host marker for the lizard map.
 	f[0] = 0xAA;
@@ -709,8 +752,7 @@ static void webusbSendLizard()
 		q[14] = (uint8_t)(hold >> 16);
 		q[15] = (uint8_t)(hold >> 24);
 	}
-	usb_web.write(f, (uint16_t)(2 + count * 16));
-	usb_web.flush();
+	webusbLizardStart((uint16_t)(2 + count * 16));
 }
 
 static void webusbSendLizardV2()
@@ -720,7 +762,7 @@ static void webusbSendLizardV2()
 	uint8_t count = g_lizardMap.count;
 	if (count > LZ_MAX_BINDINGS)
 		count = LZ_MAX_BINDINGS;
-	static uint8_t f[2 + LZ_MAX_BINDINGS * 24];
+	uint8_t *f = g_lizTx;
 	f[0] = 0xAA;
 	f[1] = count;
 	for (uint8_t i = 0; i < count; i++) {
@@ -734,8 +776,7 @@ static void webusbSendLizardV2()
 			q[16 + k] = (uint8_t)(b.holdMask >> (k * 8));
 		}
 	}
-	usb_web.write(f, (uint16_t)(2 + count * 24));
-	usb_web.flush();
+	webusbLizardStart((uint16_t)(2 + count * 24));
 }
 #if OPK_LOG
 // Stream the capture ring (haptics / relayed host commands) to the panel as 0xA6 frames. Frame formats:
@@ -792,6 +833,9 @@ static void webusbDrainCapture()
 #endif // OPK_LOG
 void webusbPoll()
 {
+	// Some commands reply straight from here; hold them until the map frame is out so they cannot split it.
+	if (g_lizTxLen)
+		return;
 	// 160 B holds the largest command: a firmware-update data chunk 0x21 = [op][off u32][len][<=128 data]
 	// = 134 B (spans USB-FS packets; the byte-wise accumulation below reassembles it). Next-largest are the
 	// 0x0D bond-slot write (27 B) and the 0x12 lizard set-binding (18 B); everything else is <= 9 B.
@@ -1092,8 +1136,9 @@ void webusbPoll()
 			} else if (op == 0x02) {
 				uint8_t f = buf[1], v = buf[2];
 
-				// every settable field persists (poll rate is no longer settable)
-				bool persist = true;
+				// Fields 10..15 are runtime-only tunables with no place in cfg.bin, so saving
+				// would rewrite the same file: a loop() stall and flash wear for nothing.
+				bool persist = f < 10 || f > 15;
 				// RF controls (97..101) use the dedicated 0xAD reply only. Scheduling
 				// the generic 0xA5 blob as well lets the SOF drain expose either frame
 				// first and phase-shifts the browser's shared bulk-IN stream.
