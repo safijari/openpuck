@@ -952,10 +952,11 @@ void SteamPuckController::task()
 				// leaving lizard -> release held desktop keyboard/mouse/consumer
 				rfLizardRelease(&hid[0], &hid[0], 0x40, 0x41);
 			} else {
-				// leaving gamepad-forward -> release held 0x45 buttons/sticks/triggers on every slot
+				// leaving gamepad-forward -> release held 0x45 buttons/sticks/triggers on every slot.
+				// No ready() check: this edge fires once, and usbTxHid queues while the endpoint is busy.
 				static const uint8_t neutral45[45] = { 0 };
 				for (int s = 0; s < NSLOT; s++)
-					if (g_slot[s].used && hid[s].ready())
+					if (g_slot[s].used)
 						usbTxHid(&hid[s], 0x45,
 							 neutral45,
 							 sizeof neutral45);
