@@ -120,6 +120,23 @@ struct Cfg {
 // tail field treats as "unset" and replaces with its default.
 #define CFG_LEN_MIN (offsetof(struct Cfg, chordDpad))
 
+// The whole of cfg.bin. `unset` is 0xFF, so firmware with a longer Cfg finds its new fields unset rather than
+// reading the checksum as settings; the checksum must therefore never move. A file of any other length has none.
+// 128 bytes is one LittleFS block, beyond which damage could trip an assertion.
+struct CfgFile {
+	Cfg c;
+	uint8_t unset[124 - sizeof(Cfg)];
+	uint32_t crc;
+};
+static_assert(sizeof(CfgFile) == 128 && offsetof(struct CfgFile, crc) == 124,
+	      "cfg.bin checksum moved");
+
+static void saveCfgFile(CfgFile &f)
+{
+	f.crc = storeCrc32(&f, offsetof(struct CfgFile, crc));
+	storeSave(CFG_FILE, STORE_CFG, &f, sizeof f);
+}
+
 static uint8_t g_cfgExt[CFG_EXT_STORAGE_BYTES] = {
 	0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
 };
@@ -163,7 +180,10 @@ void saveCfg()
 		c.padStick[i][0] = g_padStickCfg[i][0];
 		c.padStick[i][1] = g_padStickCfg[i][1];
 	}
-	storeSave(CFG_FILE, STORE_CFG, &c, sizeof c);
+	CfgFile f;
+	memset(&f, 0xFF, sizeof f);
+	f.c = c;
+	saveCfgFile(f);
 }
 
 // Accept a file that is short only in the appended tail (>= CFG_LEN_MIN): an upgrade from a build predating the
@@ -171,18 +191,27 @@ void saveCfg()
 // magic, is a real layout change -> discard and use defaults.
 static bool cfgValid(const uint8_t *data, size_t len)
 {
-	return len >= CFG_LEN_MIN && data[0] == CFG_MAGIC;
+	if (len < CFG_LEN_MIN || data[0] != CFG_MAGIC)
+		return false;
+	uint32_t crc;
+	if (len != sizeof(CfgFile))
+		return true;
+	memcpy(&crc, &data[offsetof(struct CfgFile, crc)], sizeof crc);
+	return crc == storeCrc32(data, offsetof(struct CfgFile, crc));
 }
 
 void loadCfg()
 {
-	Cfg c;
+	CfgFile f;
+	const Cfg &c = f.c;
 	memset(g_cfgExt, 0xFF, sizeof g_cfgExt);
 	bool consume = false;
 	// Bytes a SHORT (pre-tail) cfg.bin never wrote come back as 0xFF, which is not a valid mode/flag, so each tail
 	// field below falls back to its compiled default.
-	int got = (int)storeLoad(CFG_FILE, STORE_CFG, &c, sizeof c, cfgValid);
+	int got = (int)storeLoad(CFG_FILE, STORE_CFG, &f, sizeof f, cfgValid);
 	if (got) {
+		if (got != (int)sizeof f)
+			saveCfgFile(f);
 		const int extOff = (int)offsetof(struct Cfg, ext);
 		if (got > extOff) {
 			int n = got - extOff;

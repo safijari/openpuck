@@ -766,6 +766,7 @@ void host::unlink(uint8_t slot)
 void host::boot(IController &ctl, uint8_t mode)
 {
 	loadCfg();
+	swProLoadCfg();
 	g_usbMode = mode;
 	applyActiveType();
 	g_active = &ctl;

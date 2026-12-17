@@ -10,12 +10,9 @@
 #include "usb_tx.h"
 #include <Adafruit_TinyUSB.h>
 #include <flash_store.h>
-#include <Adafruit_LittleFS.h>
-#include <InternalFileSystem.h>
 #include <Arduino.h>
 #include <string.h>
 #include <math.h>
-using namespace Adafruit_LittleFS_Namespace;
 
 SwitchProController g_switchPro;
 
@@ -37,16 +34,6 @@ void swProSaveCfg()
 	// file is simply ignored on load (defaults win) rather than migrated.
 	uint8_t b[2] = { 0x02, g_swGyroLegacy };
 	storeSave(SWPRO_CFG_FILE, STORE_SWPRO, b, sizeof b);
-}
-static bool swProCfgValid(const uint8_t *data, size_t len)
-{
-	return len == 2 && data[0] == 0x02;
-}
-void swProLoadCfg()
-{
-	uint8_t b[2];
-	if (storeLoad(SWPRO_CFG_FILE, STORE_SWPRO, b, sizeof b, swProCfgValid))
-		g_swGyroLegacy = b[1] ? 1 : 0;
 }
 
 static const uint8_t SWPRO_HID_DESC[] = {
@@ -614,17 +601,18 @@ static void swCalFileName(uint8_t slot, char *out)
 	out[i++] = 'n';
 	out[i] = '\0';
 }
+static StoreBackup swCalBackup(uint8_t slot)
+{
+	return (StoreBackup)(STORE_SWCAL + slot * STORE_SWCAL_STRIDE);
+}
 static void loadUserCal()
 {
 	for (int s = 0; s < NSLOT; s++) {
-		memset(g_userCal[s], 0xFF, sizeof g_userCal[s]);
 		char fn[16];
 		swCalFileName((uint8_t)s, fn);
-		File f(InternalFS);
-		if (f.open(fn, FILE_O_READ)) {
-			f.read(g_userCal[s], sizeof g_userCal[s]);
-			f.close();
-		}
+		if (!storeLoadChecked(fn, swCalBackup((uint8_t)s), g_userCal[s],
+				      sizeof g_userCal[s]))
+			memset(g_userCal[s], 0xFF, sizeof g_userCal[s]);
 		g_userCalLoaded[s] = true;
 	}
 }
@@ -632,7 +620,22 @@ static void saveUserCal(uint8_t slot)
 {
 	char fn[16];
 	swCalFileName(slot, fn);
-	storeSaveFile(fn, g_userCal[slot], sizeof g_userCal[slot]);
+	// The USB ISR can change the mirror mid-save, which would not match the
+	// checksum. It also marks it dirty again, so the change is not lost.
+	static uint8_t snapshot[sizeof g_userCal[0]];
+	memcpy(snapshot, g_userCal[slot], sizeof snapshot);
+	storeSaveChecked(fn, swCalBackup(slot), snapshot, sizeof snapshot);
+}
+static bool swProCfgValid(const uint8_t *data, size_t len)
+{
+	return len == 2 && data[0] == 0x02;
+}
+void swProLoadCfg()
+{
+	uint8_t b[2];
+	if (storeLoad(SWPRO_CFG_FILE, STORE_SWPRO, b, sizeof b, swProCfgValid))
+		g_swGyroLegacy = b[1] ? 1 : 0;
+	loadUserCal();
 }
 // jcSpiWrite runs in the USB ISR (via jcSet). NEVER do flash I/O here -- a blocking LittleFS erase/write in the
 // interrupt wedges USB + the RF poll and corrupts state (device drops into a bad state needing a replug). Only
@@ -914,7 +917,6 @@ void SwitchProController::beginPool()
 	hdrBuildLevels();
 	for (uint8_t s = 0; s < NSLOT; s++)
 		hdrReset(s);
-	loadUserCal();
 	initJcMacs();
 	uint8_t pool = maxSlots();
 	for (uint8_t s = 0; s < pool; s++) {

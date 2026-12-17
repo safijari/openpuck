@@ -186,8 +186,8 @@ Files in the nRF52 internal LittleFS, all written through `flash_store.cpp` (tem
 - `swimucal0.bin`–`swimucal3.bin` (`mode_switch_pro.cpp`) — calibration the Switch writes, per slot.
 
 LittleFS blocks are 128 bytes but flash erases in 4 KB pages, so losing power during an erase can leave the
-filesystem unmountable, and `InternalFS.begin()` then reformats it. All but the Switch calibration therefore have a
-second, checksummed copy in a raw page each at `0x88000–0x8BFFF`, between the RF journal and staged updates.
+filesystem unmountable, and `InternalFS.begin()` then reformats it. Each file therefore has a second, checksummed
+copy in raw flash at `0x88000–0x8BFFF`, between the RF journal and staged updates.
 Every boot loads whichever copy is valid and rewrites the other from it. A factory reset erases both.
 
 The same damage can instead trip a LittleFS assertion. `flash_store.cpp` overrides newlib's handler, which would

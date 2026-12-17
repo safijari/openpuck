@@ -1,8 +1,8 @@
 // flash_store.h -- saving small files to InternalFS without losing the old one.
 //
-// Most files have a second copy in a raw flash page of its own. Losing power while
-// a page of InternalFS is being erased can leave it unmountable, and begin() then
-// reformats it, so a second copy inside it would be lost too.
+// Each file has a second copy in raw flash. Losing power while a page of
+// InternalFS is being erased can leave it unmountable, and begin() then reformats
+// it, so a second copy inside it would be lost too.
 //
 // An Arduino library so that OpenPuck/ and ReversePuckFirmware/ share it.
 #pragma once
@@ -18,16 +18,18 @@ enum StoreBackup : uint32_t {
 	STORE_CFG = STORE_BACKUP_BASE + 0x1000,
 	STORE_LIZARD = STORE_BACKUP_BASE + 0x2000,
 	STORE_SWPRO = STORE_BACKUP_BASE + 0x3000,
+	// Four, STORE_SWCAL_STRIDE apart, in the same page as STORE_SWPRO.
+	// Losing power while saving one erases them all, so every boot must
+	// load everything in that page to write it back.
+	STORE_SWCAL = STORE_BACKUP_BASE + 0x3200,
 };
+
+#define STORE_SWCAL_STRIDE 0x200u
 
 // Replace `path`, then its backup. Returns false, leaving both as they were,
 // unless the new file reads back intact. Writes nothing that is already there.
 bool storeSave(const char *path, StoreBackup backup, const void *data,
 	       size_t len);
-
-// Just the file, for data that has no backup page. `tail` follows `data`.
-bool storeSaveFile(const char *path, const void *data, size_t len,
-		   const void *tail = nullptr, size_t tailLen = 0);
 
 // CRC-32. Chainable: pass the previous result to continue over more data.
 uint32_t storeCrc32(const void *data, size_t len, uint32_t crc = 0);

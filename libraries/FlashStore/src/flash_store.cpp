@@ -79,8 +79,8 @@ static bool ensureExists(const char *path)
 	return true;
 }
 
-bool storeSaveFile(const char *path, const void *head, size_t headLen,
-		   const void *body, size_t bodyLen)
+static bool saveFile(const char *path, const void *head, size_t headLen,
+		     const void *body = nullptr, size_t bodyLen = 0)
 {
 	// Every write erases a flash page that other files may share, so a
 	// needless one is a needless risk to them.
@@ -136,7 +136,7 @@ bool storeSave(const char *path, StoreBackup backup, const void *data,
 	       size_t len)
 {
 	// `path` first: loading prefers it, so it must never be the older copy
-	if (!storeSaveFile(path, data, len))
+	if (!saveFile(path, data, len))
 		return false;
 	writeBackup(backup, data, len);
 	return true;
@@ -161,7 +161,7 @@ size_t storeLoad(const char *path, StoreBackup backup, void *data, size_t max,
 		len = max;
 	if (!len || !valid((const uint8_t *)data, len))
 		return 0;
-	storeSaveFile(path, data, len);
+	saveFile(path, data, len);
 	return len;
 }
 
@@ -169,7 +169,7 @@ bool storeSaveChecked(const char *path, StoreBackup backup, const void *data,
 		      size_t len)
 {
 	uint32_t crc = storeCrc32(data, len);
-	if (!storeSaveFile(path, data, len, &crc, sizeof crc))
+	if (!saveFile(path, data, len, &crc, sizeof crc))
 		return false;
 	writeBackup(backup, data, len);
 	return true;

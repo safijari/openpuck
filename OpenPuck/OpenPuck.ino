@@ -164,7 +164,7 @@ void setup()
 		defaultLizardMap();
 		syncLizardBackup();
 	}
-	// In every mode, so the panel shows the saved value and it gets a backup
+	// In every mode, so the panel shows the saved value and the backups are kept
 	swProLoadCfg();
 	// regenerate per-slot session addresses from each bond UUID (deterministic, stable across reboots)
 	for (int s = 0; s < NSLOT; s++)

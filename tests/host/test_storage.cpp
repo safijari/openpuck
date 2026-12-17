@@ -3,6 +3,7 @@
 #include <cstring>
 #include <flash_store.h>
 #include "lizard_map.h"
+#include "mode_switch_pro.h"
 #include "../../ReversePuckFirmware/ctrl_bonds.h"
 
 using host::Bytes;
@@ -197,6 +198,110 @@ TEST(interrupted_switch_pro_save_keeps_old_or_new)
 			      (!finished && g_swGyroLegacy == 1));
 			InternalFS.files = files;
 		});
+}
+
+// What the Switch writes when calibrating: one byte at 0x8026
+static void calibrate(uint8_t slot, uint8_t value)
+{
+	uint8_t cmd[17] = { 0x01 };
+	cmd[10] = 0x11;
+	cmd[11] = 0x26;
+	cmd[12] = 0x80;
+	cmd[15] = 1;
+	cmd[16] = value;
+	host::hidAt(slot).hostSet(0, HID_REPORT_TYPE_OUTPUT, cmd, sizeof cmd);
+	// Longer than the delay that groups these writes
+	host::run(300);
+}
+
+TEST(interrupted_calibration_save_spares_its_shared_backup_page)
+{
+	host::link(0);
+	host::link(1);
+	host::boot(g_switchPro, MODE_SW_PRO);
+	g_swGyroLegacy = 1;
+	swProSaveCfg();
+	calibrate(0, 0x11);
+	calibrate(1, 0x33);
+	interruptEveryStep(
+		InternalFS.POWER_CUT_MID_ERASE,
+		[] {
+			swProLoadCfg();
+			calibrate(0, 0x22);
+		},
+		[](bool finished) {
+			g_swGyroLegacy = 0;
+			swProLoadCfg();
+			CHECK_EQ(g_swGyroLegacy, 1);
+			const auto &files = InternalFS.files;
+			uint8_t cal = files.at("/swimucal0.bin")[0x26];
+			CHECK(cal == 0x22 || (!finished && cal == 0x11));
+			CHECK_EQ(files.at("/swimucal1.bin")[0x26], 0x33);
+			// The whole page was written back, so it can restore
+			// everything on its own
+			const auto before = files;
+			InternalFS.files.clear();
+			swProLoadCfg();
+			for (const char *name :
+			     { "/swprocfg.bin", "/swimucal0.bin",
+			       "/swimucal1.bin" })
+				CHECK(files.at(name) == before.at(name));
+		});
+}
+
+TEST(damaged_calibration_is_restored)
+{
+	host::link(0);
+	host::boot(g_switchPro, MODE_SW_PRO);
+	calibrate(0, 0x11);
+	const Bytes good = InternalFS.files.at("/swimucal0.bin");
+	CHECK_EQ(good.size(), 260);
+	InternalFS.files.at("/swimucal0.bin")[0x26] = 0xFF;
+	swProLoadCfg();
+	CHECK(InternalFS.files.at("/swimucal0.bin") == good);
+	// One from before the checksum
+	InternalFS.files.at("/swimucal0.bin").resize(256);
+	host::backups.assign(host::backups.size(), 0xFF);
+	swProLoadCfg();
+	CHECK(InternalFS.files.at("/swimucal0.bin") == good);
+}
+
+TEST(partly_written_config_is_restored)
+{
+	g_persistMode = true;
+	g_usbMode = MODE_PS5;
+	g_type[ET_DS5].back[0] = 17;
+	saveCfg();
+	const Bytes good = InternalFS.files.at("/cfg.bin");
+	// Flash is programmed in words, so power loss leaves the rest erased
+	for (size_t kept = 0; kept < good.size(); kept += 4) {
+		Bytes &file = InternalFS.files.at("/cfg.bin");
+		std::fill(file.begin() + kept, file.end(), 0xFF);
+		g_usbMode = MODE_STEAM;
+		g_type[ET_DS5].back[0] = 0;
+		loadCfg();
+		CHECK_EQ(g_usbMode, MODE_PS5);
+		CHECK_EQ(g_type[ET_DS5].back[0], 17);
+		CHECK(InternalFS.files.at("/cfg.bin") == good);
+	}
+}
+
+TEST(config_checksum_does_not_look_like_settings)
+{
+	saveCfg();
+	Bytes &file = InternalFS.files.at("/cfg.bin");
+	CHECK_EQ(file.size(), 128);
+	// 79 bytes of settings as of this format; any added later start here and
+	// must read as unset
+	const Bytes good = file;
+	for (size_t i = 79; i < 124; i++)
+		CHECK_EQ(file[i], 0xFF);
+
+	// As written by firmware from before the checksum
+	file.resize(79);
+	host::backups.assign(host::backups.size(), 0xFF);
+	loadCfg();
+	CHECK(InternalFS.files.at("/cfg.bin") == good);
 }
 
 TEST(interrupted_bond_save_keeps_old_or_new)
