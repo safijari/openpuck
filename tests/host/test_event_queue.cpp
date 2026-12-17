@@ -39,7 +39,7 @@ static void expectDrained(Queue &queue, std::vector<int> expected)
 TEST(queue_starts_empty)
 {
 	int item = -1;
-	DropOldestQueue::Ticket ticket;
+	DropOldestQueue::Ticket ticket = 0;
 	CHECK(oldest.empty());
 	CHECK(!oldest.pop(item));
 	CHECK(!oldest.peek(item, ticket));
@@ -89,8 +89,8 @@ TEST(queue_commit_removes_the_peeked_entry)
 {
 	push(oldest, 1);
 	push(oldest, 2);
-	int item;
-	DropOldestQueue::Ticket ticket;
+	int item = -1;
+	DropOldestQueue::Ticket ticket = 0;
 	CHECK(oldest.peek(item, ticket));
 	CHECK_EQ(item, 1);
 	// Peeking alone removes nothing
@@ -105,8 +105,8 @@ TEST(queue_commit_ignores_an_entry_that_was_dropped)
 {
 	for (int i = 0; i < 3; i++)
 		push(oldest, i);
-	int item;
-	DropOldestQueue::Ticket ticket;
+	int item = -1;
+	DropOldestQueue::Ticket ticket = 0;
 	CHECK(oldest.peek(item, ticket));
 	push(oldest, 3);
 	CHECK(!oldest.commit(ticket));
@@ -116,8 +116,8 @@ TEST(queue_commit_ignores_an_entry_that_was_dropped)
 TEST(queue_commit_ignores_an_entry_that_was_cleared)
 {
 	push(oldest, 1);
-	int item;
-	DropOldestQueue::Ticket ticket;
+	int item = -1;
+	DropOldestQueue::Ticket ticket = 0;
 	CHECK(oldest.peek(item, ticket));
 	oldest.clear();
 	CHECK(oldest.empty());
@@ -162,12 +162,12 @@ TEST(queue_recovers_from_corrupt_indices)
 {
 	for (auto bad : { std::pair<int, int>(3, 1), { 0, 4 }, { 255, 255 } }) {
 		expectRecovery(bad.first, bad.second, [] {
-			int item;
+			int item = -1;
 			CHECK(!oldest.pop(item));
 		});
 		expectRecovery(bad.first, bad.second, [] {
-			int item;
-			DropOldestQueue::Ticket ticket;
+			int item = -1;
+			DropOldestQueue::Ticket ticket = 0;
 			CHECK(!oldest.peek(item, ticket));
 		});
 		expectRecovery(bad.first, bad.second,
@@ -186,8 +186,8 @@ TEST(queue_recovers_from_corrupt_indices)
 
 static void useEveryOperation()
 {
-	int item;
-	DropOldestQueue::Ticket ticket;
+	int item = -1;
+	DropOldestQueue::Ticket ticket = 0;
 	auto masked = [](int &) { CHECK_EQ(__get_PRIMASK(), 1); };
 	for (int i = 0; i < 4; i++)
 		oldest.push(masked);

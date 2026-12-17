@@ -471,7 +471,7 @@ bool rfConnFlushRelay(uint8_t ch, uint8_t s1)
 				p[4] = rl;
 				memcpy(p + 5, m.data, rl);
 				plen = (uint8_t)(5 + rl);
-				if (queryTrailer && plen + 3 <= sizeof p) {
+				if (queryTrailer && plen + 3u <= sizeof p) {
 					p[plen + 0] = 0x01;
 					p[plen + 1] = 0x03;
 					p[plen + 2] = 0x00;
