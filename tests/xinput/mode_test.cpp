@@ -421,7 +421,7 @@ static void rfTests()
 	g_xboxCtl.onReport45(0, nullptr, true, 26);
 	for (int slot : { -1, NSLOT, 255 })
 		g_xboxCtl.onReport45(slot, report.data(), true, 26);
-	for (uint8_t id : { 0, 0x43, 0x44, 0x47, 0xFF }) {
+	for (uint8_t id : { 0, 0x43, 0x44, 0xFF }) {
 		auto bad = rfReport(id);
 		g_xboxCtl.onReport45(0, bad.data(), true, 26);
 	}
@@ -474,6 +474,21 @@ static void rfTests()
 	g_xboxCtl.onReport45(1, report.data(), true, 26);
 	drain();
 	CHECK(reports.size() == 6 && reports.back() == expected);
+	completeInput();
+	// 0x47 carries a two-byte pad timestamp before the pad fields.
+	Bytes timestamped = rfReport(0x47);
+	timestamped[2] ^= TB_B;
+	timestamped.insert(timestamped.begin() + 18, { 0xAA, 0x55 });
+	g_xboxCtl.onReport45(1, timestamped.data(), true, 27);
+	drain();
+	CHECK(reports.size() == 6);
+	padCoordinates = {};
+	g_xboxCtl.onReport45(1, timestamped.data(), true, 28);
+	drain();
+	expected[3] ^= 0x20;
+	CHECK(reports.size() == 7 && reports.back() == expected);
+	CHECK((padCoordinates ==
+	       std::array<int16_t, 4>{ 101, -102, 103, -104 }));
 	completeInput();
 	CHECK(additions == 1 && registrations == 1 && opened.size() == 2);
 	puts("PASS actual mode: bodyTlen 0..25, exact 26-byte body, RF selection, "
