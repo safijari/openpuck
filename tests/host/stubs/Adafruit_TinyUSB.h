@@ -9,6 +9,7 @@
 
 // Must match the Makefile's CFG_TUD_HID: modes size their slot pools from it.
 #define CFG_TUD_HID 6
+#define CFG_TUD_VENDOR_TX_BUFSIZE 256
 
 enum xfer_result_t {
 	XFER_RESULT_SUCCESS,
@@ -20,7 +21,10 @@ enum xfer_result_t {
 
 enum {
 	TUSB_DESC_STRING = 3,
+	TUSB_DESC_INTERFACE = 4,
 	TUSB_DESC_ENDPOINT = 5,
+	TUSB_DESC_INTERFACE_ASSOCIATION = 11,
+	TUSB_XFER_INTERRUPT = 3,
 	TUSB_DIR_OUT = 0,
 	TUSB_DIR_IN = 1,
 };
@@ -32,10 +36,39 @@ struct __attribute__((packed)) tusb_desc_interface_t {
 };
 
 struct __attribute__((packed)) tusb_desc_endpoint_t {
-	uint8_t bLength, bDescriptorType, bEndpointAddress, bmAttributes;
+	uint8_t bLength, bDescriptorType, bEndpointAddress;
+	struct __attribute__((packed)) {
+		uint8_t xfer : 2;
+		uint8_t sync : 2;
+		uint8_t usage : 2;
+		uint8_t : 2;
+	} bmAttributes;
 	uint16_t wMaxPacketSize;
 	uint8_t bInterval;
 };
+
+struct __attribute__((packed)) tusb_desc_interface_assoc_t {
+	uint8_t bLength, bDescriptorType, bFirstInterface, bInterfaceCount;
+	uint8_t bFunctionClass, bFunctionSubClass, bFunctionProtocol, iFunction;
+};
+
+#define U16_TO_U8S_LE(value) \
+	(uint8_t)((value) & 0xFF), (uint8_t)(((value) >> 8) & 0xFF)
+
+static inline uint8_t tu_edpt_number(uint8_t address)
+{
+	return address & 0x7F;
+}
+
+static inline uint8_t tu_edpt_dir(uint8_t address)
+{
+	return address & 0x80 ? TUSB_DIR_IN : TUSB_DIR_OUT;
+}
+
+static inline uint16_t tu_le16toh(uint16_t value)
+{
+	return value;
+}
 
 struct __attribute__((packed)) tusb_desc_device_t {
 	uint8_t bLength, bDescriptorType;
@@ -64,6 +97,8 @@ bool tud_control_xfer(uint8_t rhport, const tusb_control_request_t *request,
 		      void *buffer, uint16_t length);
 
 bool tud_mounted();
+uint32_t tud_vendor_write_available();
+void tud_sof_cb_enable(bool enable);
 const uint8_t *tud_descriptor_device_cb();
 }
 
@@ -109,6 +144,16 @@ class Adafruit_USBD_HID : public Adafruit_USBD_Interface {
 	bool sendFails = false;
 	// Runs inside sendReport(), as a USB-task callback could
 	void (*duringSend)() = nullptr;
+};
+
+// host::panelSend() and host::panelRead() are the browser's end of this pipe.
+class Adafruit_USBD_WebUSB {
+    public:
+	bool connected();
+	int available();
+	int read();
+	size_t write(const uint8_t *data, size_t len);
+	void flush();
 };
 
 class Adafruit_USBD_Device {

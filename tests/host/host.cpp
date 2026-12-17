@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include "fault_diag.h"
 #include "haptics.h"
 #include "identity.h"
@@ -12,6 +13,11 @@
 #include "usb_mount.h"
 #include "usb_tx.h"
 #include "wake_hid.h"
+#include "webusb_config.h"
+#include "xinput_auth.h"
+extern "C" {
+#include <device/usbd_pvt.h>
+}
 
 // ---- test registry and assertions ----
 
@@ -110,6 +116,39 @@ unsigned long millis()
 unsigned long micros()
 {
 	return nowMs * 1000;
+}
+
+void delay(uint32_t ms)
+{
+	nowMs += ms;
+}
+
+// ---- resets ----
+
+static void unexpectedReset(const char *what)
+{
+	fprintf(stderr, "firmware called %s\n", what);
+	exit(1);
+}
+
+void NVIC_SystemReset()
+{
+	unexpectedReset("NVIC_SystemReset");
+}
+
+void enterSerialDfu()
+{
+	unexpectedReset("enterSerialDfu");
+}
+
+void enterUf2Dfu()
+{
+	unexpectedReset("enterUf2Dfu");
+}
+
+void modeSwitchReboot(uint8_t)
+{
+	unexpectedReset("modeSwitchReboot");
 }
 
 // ---- interrupt mask ----
@@ -281,12 +320,157 @@ void Adafruit_USBD_Device::setSerialDescriptor(const char *)
 
 bool Adafruit_USBD_Device::mounted()
 {
-	return true;
+	return !host::usb.unmounted;
 }
 
 bool Adafruit_USBD_Device::suspended()
 {
+	return host::usb.suspended;
+}
+
+void Adafruit_USBD_Device::setConfigurationMaxPower(uint16_t)
+{
+}
+
+uint8_t Adafruit_USBD_Device::allocInterface(uint8_t count)
+{
+	static uint8_t next;
+	uint8_t first = next;
+	next += count;
+	return first;
+}
+
+uint8_t Adafruit_USBD_Device::allocEndpoint(uint8_t direction)
+{
+	static uint8_t last[2];
+	return ++last[direction] | (direction == TUSB_DIR_IN ? 0x80 : 0);
+}
+
+bool tud_mounted()
+{
+	return USBDevice.mounted();
+}
+
+bool tud_control_xfer(uint8_t, const tusb_control_request_t *, void *, uint16_t)
+{
+	return true;
+}
+
+void tud_sof_cb_enable(bool)
+{
+}
+
+// ---- WebUSB ----
+
+bool host::panelConnected;
+static std::deque<uint8_t> panelOut, panelIn;
+
+void host::panelSend(const Bytes &command)
+{
+	panelOut.insert(panelOut.end(), command.begin(), command.end());
+}
+
+host::Bytes host::panelRead(size_t max)
+{
+	size_t count = max < panelIn.size() ? max : panelIn.size();
+	Bytes data(panelIn.begin(), panelIn.begin() + count);
+	panelIn.erase(panelIn.begin(), panelIn.begin() + count);
+	return data;
+}
+
+uint32_t tud_vendor_write_available()
+{
+	return CFG_TUD_VENDOR_TX_BUFSIZE - panelIn.size();
+}
+
+bool Adafruit_USBD_WebUSB::connected()
+{
+	return host::panelConnected;
+}
+
+int Adafruit_USBD_WebUSB::available()
+{
+	return (int)panelOut.size();
+}
+
+int Adafruit_USBD_WebUSB::read()
+{
+	if (panelOut.empty())
+		return -1;
+	uint8_t byte = panelOut.front();
+	panelOut.pop_front();
+	return byte;
+}
+
+size_t Adafruit_USBD_WebUSB::write(const uint8_t *data, size_t len)
+{
+	// The real write() spins until everything fits. If the panel has stopped
+	// reading, that hangs the loop until the watchdog resets the board.
+	host::check(len <= tud_vendor_write_available(),
+		    "WebUSB write fits the FIFO", __FILE__, __LINE__);
+	panelIn.insert(panelIn.end(), data, data + len);
+	return len;
+}
+
+void Adafruit_USBD_WebUSB::flush()
+{
+}
+
+extern "C" bool
+__real_tud_vendor_control_xfer_cb(uint8_t, uint8_t,
+				  const tusb_control_request_t *)
+{
 	return false;
+}
+
+bool xinputAuthControl(uint8_t, uint8_t, const tusb_control_request_t *)
+{
+	return false;
+}
+
+// ---- raw endpoints ----
+
+host::Endpoint host::endpoints[256];
+
+bool usbd_edpt_open(uint8_t, const tusb_desc_endpoint_t *descriptor)
+{
+	host::endpoints[descriptor->bEndpointAddress].opened = true;
+	return true;
+}
+
+void usbd_edpt_close(uint8_t, uint8_t ep)
+{
+	host::endpoints[ep] = {};
+}
+
+bool usbd_edpt_busy(uint8_t, uint8_t ep)
+{
+	return host::endpoints[ep].busy;
+}
+
+bool usbd_edpt_claim(uint8_t, uint8_t ep)
+{
+	host::Endpoint &endpoint = host::endpoints[ep];
+	if (!endpoint.opened || endpoint.busy || endpoint.claimed)
+		return false;
+	endpoint.claimed = true;
+	return true;
+}
+
+bool usbd_edpt_release(uint8_t, uint8_t ep)
+{
+	bool claimed = host::endpoints[ep].claimed;
+	host::endpoints[ep].claimed = false;
+	return claimed;
+}
+
+bool usbd_edpt_xfer(uint8_t, uint8_t ep, uint8_t *buffer, uint16_t length)
+{
+	host::Endpoint &endpoint = host::endpoints[ep];
+	if (!endpoint.opened || endpoint.busy)
+		return false;
+	endpoint = { true, true, false, buffer, length };
+	return true;
 }
 
 void Adafruit_USBD_HID::setPollInterval(uint8_t)
@@ -481,6 +665,7 @@ void host::boot(IController &ctl, uint8_t mode)
 	g_usbMode = mode;
 	applyActiveType();
 	g_active = &ctl;
+	webusbInit();
 	if (!ctl.dynamicMount()) {
 		ctl.begin();
 		return;
@@ -496,6 +681,7 @@ void host::run(unsigned ms)
 	while (ms--) {
 		nowMs++;
 		pollControllers();
+		webusbPoll();
 		usbMountTask();
 		g_active->task();
 		flushRelays();
