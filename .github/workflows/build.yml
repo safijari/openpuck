@@ -38,14 +38,15 @@ jobs:
       - name: Install adafruit-nrfutil
         # The Adafruit nRF52 build recipe shells out to adafruit-nrfutil to
         # package the DFU .zip; it is not bundled with the core on the runner.
-        run: pip install adafruit-nrfutil
+        run: pip install adafruit-nrfutil==0.5.3.post16
 
       - name: Install Adafruit nRF52 core
         run: |
           arduino-cli config init --overwrite
           arduino-cli config set board_manager.additional_urls https://adafruit.github.io/arduino-board-index/package_adafruit_index.json
           arduino-cli core update-index
-          arduino-cli core install adafruit:nrf52
+          # Pinned: the firmware wraps TinyUSB internals that a core update can change.
+          arduino-cli core install adafruit:nrf52@1.7.0
 
       - name: Resolve build version
         id: build_version
