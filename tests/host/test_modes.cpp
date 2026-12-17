@@ -329,3 +329,63 @@ TEST(switch_pro_calibration_survives_a_reboot)
 	CHECK_EQ(saved[0x26], 0xB2);
 	CHECK_EQ(saved[0x27], 0xA1);
 }
+
+#define CODE_BACK 9
+#define CODE_START 10
+
+// Remap L4, then QAM, to Back and Start. `offset` is the report byte that
+// holds both buttons.
+static void expectBackAndStart(IController &ctl, uint8_t mode, uint8_t rid,
+			       size_t offset, uint8_t back, uint8_t start)
+{
+	g_type[etypeForMode(mode)] = {};
+	host::link(0);
+	host::boot(ctl, mode);
+	for (uint8_t code : { CODE_BACK, CODE_START }) {
+		uint8_t expected = code == CODE_BACK ? back : start;
+		g_back[0] = code;
+		g_in[0].buttons = TB_L4;
+		host::run(4);
+		CHECK_EQ(lastReport(rid)[offset], expected);
+		g_back[0] = 0;
+		g_qamMap = code;
+		g_in[0].buttons = TB_QAM;
+		host::run(4);
+		CHECK_EQ(lastReport(rid)[offset], expected);
+		g_qamMap = 0;
+	}
+}
+
+TEST(dualsense_remaps_back_and_start)
+{
+	expectBackAndStart(g_ps5Ctl, MODE_PS5, 1, 8, 0x10, 0x20);
+}
+
+TEST(dualshock4_remaps_back_and_start)
+{
+	expectBackAndStart(g_hidGyroCtl, MODE_HIDGYRO, 1, 5, 0x10, 0x20);
+}
+
+TEST(ps3_remaps_back_and_start)
+{
+	expectBackAndStart(g_ps3Ctl, MODE_PS3, 1, 1, 0x01, 0x08);
+}
+
+TEST(horipad_remaps_back_and_start)
+{
+	expectBackAndStart(g_switchHori, MODE_SW_HORI, 0, 1, 0x01, 0x02);
+}
+
+TEST(horipad_hides_every_mode_switch_chord_button)
+{
+	host::link(0);
+	g_type[ET_SWITCH] = {};
+	host::boot(g_switchHori, MODE_SW_HORI);
+	for (uint32_t button :
+	     { TB_A, TB_B, TB_X, TB_Y, TB_DUP, TB_DDN, TB_DLF, TB_DRT }) {
+		g_in[0].buttons = TB_L4 | TB_R4 | TB_L5 | TB_R5 | button;
+		host::run(4);
+		CHECK_BYTES(lastReport(0),
+			    { 0, 0, 8, 0x80, 0x80, 0x80, 0x80, 0 });
+	}
+}
