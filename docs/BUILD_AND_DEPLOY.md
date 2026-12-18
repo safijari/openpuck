@@ -19,6 +19,10 @@ Software:
 
 ## 2. Install Arduino CLI
 
+If you use [mise](https://mise.jdx.dev), run `mise install` in the repository
+root: [`mise.toml`](../mise.toml) pins `arduino-cli` and `adafruit-nrfutil`
+(skip the `pip install` in §3). Otherwise:
+
 ### macOS
 
 ```bash
@@ -63,7 +67,9 @@ That's the whole command — the USB flags the firmware needs are baked in, so y
 ```bash
 make build CFG_TUD_HID=6 CFG_TUD_TASK_QUEUE_SZ=128   # different interface count / queue depth
 make build EXTRA_FLAGS="-DOPK_LOG=1"                  # add your own defines
-make build FQBN=adafruit:nrf52:somethingelse          # a different nRF52840 board
+make build BOARD=xiao                                 # another supported board (see boards/)
+make build-all                                        # every board, into build/<board>
+make build FQBN=adafruit:nrf52:somethingelse          # an unsupported nRF52840 board
 ```
 
 **Calling `arduino-cli` directly** instead of `make`? Run it from the repository
@@ -159,7 +165,7 @@ Provisioning is separate from routine builds and updates.
 ```bash
 # Build and create a Nordic Secure DFU application package.
 ./gen_version.sh   # recommended: embeds version (when tagged) + git hash provenance
-make build-raytac
+make build BOARD=raytac
 make package-raytac
 
 # Enter physical Open DFU mode, then flash the package.
@@ -189,6 +195,38 @@ full-board wipe all target the Adafruit bootloader and are rejected by this
 build; use the physical Open DFU workflow above instead. The panel's factory
 erase (§6, filesystem-only) and the serial `ERASE-ALL` console command work
 normally.
+
+### 4b. Seeed XIAO nRF52840 / XIAO nRF52840 Sense
+
+The XIAO keeps its factory Adafruit UF2 bootloader, so drag-and-drop, the
+panel's UF2 DFU button and the WebUSB updater all work. That bootloader ships
+with S140 7.3.0 instead of 6.1.1, which moves the application start from
+`0x26000` to `0x27000`. The build therefore uses the Feather profile with
+[`boards/nrf52840_s140_v7.ld`](../boards/nrf52840_s140_v7.ld); see
+[`boards/xiao.mk`](../boards/xiao.mk) and
+[`OpenPuck/board_xiao.h`](../OpenPuck/board_xiao.h).
+
+```bash
+make build BOARD=xiao                         # -> build/xiao/OpenPuck.ino.uf2
+make flash BOARD=xiao /dev/cu.usbmodem1101    # or drag the .uf2 onto XIAO-SENSE / XIAO-BOOT
+```
+
+Double-tap the RST pad to enter the bootloader. **Only flash XIAO images onto
+a XIAO**, in either direction: a standard build lands one page off and will
+not boot (double-tap RST and drag the right `.uf2` to recover). The same
+applies to the WebUSB updater's built-in releases list, which offers the
+standard image.
+
+Pin assignments (header label → nRF pin):
+
+| Function | XIAO pin |
+|---|---|
+| Remote-wake LED | onboard RGB, blue channel (P0.06, active low) |
+| PS5 MAX3421E INT / CS / SCK / MOSI / MISO | D0 / D1 / D2 / D3 / D4 |
+| ColdBoot power switch (`OPK_PWR_SWITCH=1`) | D5 |
+
+The Pro Micro defaults are not usable on the XIAO: P0.20/P0.22/P0.24 drive its
+onboard QSPI flash and P0.17 is the charger status line.
 
 ## 5. Upload the firmware
 

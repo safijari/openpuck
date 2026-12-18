@@ -1,0 +1,4 @@
+[tools]
+arduino-cli = "1.6.0"
+# The Adafruit nRF52 core's compile recipe shells out to it for the DFU .zip.
+"pipx:adafruit-nrfutil" = "0.5.3.post16"

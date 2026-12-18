@@ -1,8 +1,12 @@
 #pragma once
 
+// One header per board; the Makefile's BOARD= selects it through the
+// OPK_BOARD_* define in boards/<board>.mk. Each header must define
+// OPK_HAS_ADAFRUIT_DFU and OPK_APP_BASE, and may override pin defaults.
 #if defined(OPK_BOARD_MDBT50Q_CX_40)
-// The staged updater rewrites an Adafruit-format bootloader settings page.
-#define OPK_HAS_ADAFRUIT_DFU 0
+#include "board_raytac.h"
+#elif defined(OPK_BOARD_XIAO_NRF52840)
+#include "board_xiao.h"
 #else
-#define OPK_HAS_ADAFRUIT_DFU 1
+#include "board_feather.h"
 #endif

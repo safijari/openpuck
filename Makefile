@@ -28,12 +28,26 @@ FORMAT_FILES := $(shell find OpenPuck ReversePuckFirmware libraries puck_sniffer
 # They're baked in here so a normal build is just `make build` -- no need to remember the flags. Override any
 # on the command line, e.g.   make build CFG_TUD_HID=8 CFG_TUD_TASK_QUEUE_SZ=128
 # or add your own defines:     make build EXTRA_FLAGS="-DOPK_LOG=1"
-FQBN ?= adafruit:nrf52:feather52840
+
+# --- boards -------------------------------------------------------------------
+# Pick the target with BOARD=<name>, e.g. `make build BOARD=xiao`; `make build-all` builds every one.
+# Each board is boards/<name>.mk (FQBN_/DEFINES_/PROPS_/OUT_/UF2_<name>) plus its firmware header,
+# OpenPuck/board_<name>.h; adding a board means adding both.
+include $(wildcard boards/*.mk)
+BOARDS := $(sort $(basename $(notdir $(wildcard boards/*.mk))))
+BOARD ?= feather
+ifeq ($(filter $(BOARD),$(BOARDS)),)
+$(error unknown BOARD '$(BOARD)'; choose one of: $(BOARDS))
+endif
+_UF2 = $(UF2_$(BOARD))
+
+FQBN ?= $(FQBN_$(BOARD))
 CFG_TUD_HID ?= 6
-# Optional output paths; when set, --clean is implied and build artifacts land in OUTPUT_DIR.
-# Used by CI: make build BUILD_PATH=build/cache/openpuck OUTPUT_DIR=build/openpuck
-BUILD_PATH ?=
-OUTPUT_DIR ?=
+# Optional output paths; when set, --clean is implied and build artifacts land in OUTPUT_DIR (plus a .uf2
+# for UF2 boards). feather leaves them unset for fast incremental dev builds in arduino-cli's own cache;
+# the other boards default to build/<board> because their packaging / upload steps need the .hex.
+BUILD_PATH ?= $(if $(filter feather,$(BOARD)),,build/cache/$(OUT_$(BOARD)))
+OUTPUT_DIR ?= $(if $(BUILD_PATH),build/$(OUT_$(BOARD)))
 # Deep so a loop()-context sendReport never blocks on a full usbd event queue (the watchdog path). Sends run
 # from loop() now (usbTxPump) for stable RF timing, so this depth is what keeps that block from happening.
 CFG_TUD_TASK_QUEUE_SZ ?= 512
@@ -55,17 +69,18 @@ _PATH_FLAGS = $(if $(BUILD_PATH),--clean --build-path $(BUILD_PATH) --output-dir
 # `uf2` needs a KNOWN output location (unlike plain `build`, which is free to use arduino-cli's own internal
 # cache) so gen_uf2.sh can find the .hex afterward. Same convention CI uses. Override on the command line if
 # you want the .uf2 somewhere else: make uf2 UF2_OUTPUT_DIR=somewhere/else
-UF2_BUILD_PATH ?= build/cache/openpuck
-UF2_OUTPUT_DIR ?= build/openpuck
+UF2_BUILD_PATH ?= build/cache/$(OUT_$(BOARD))
+UF2_OUTPUT_DIR ?= build/$(OUT_$(BOARD))
 
 # `flash`/`deploy` take the serial port as a REQUIRED POSITIONAL arg: `make flash /dev/cu.usbmodem1101`.
 # (No auto-detect -- uploading to a guessed serial port risks writing to the wrong device. List with
 # `arduino-cli board list`.) FLASH_PORT = whatever goal isn't one of our real targets; the catch-all rule at
 # the bottom swallows it so make doesn't try to build the port path as a target.
-FLASH_PORT := $(filter-out format format-check check test build build-raytac \
+FLASH_PORT := $(filter-out format format-check check test build build-all \
+	build-board-% uf2 build-raytac \
 	package-raytac flash-raytac deploy-raytac provision-raytac-softdevice \
 	build-recovery reversepuck reversepuck-flash reversepuck-deploy flash deploy,$(MAKECMDGOALS))
-UPLOAD = arduino-cli upload -b $(FQBN) -p "$(FLASH_PORT)" OpenPuck
+UPLOAD = arduino-cli upload -b $(FQBN) $(if $(OUTPUT_DIR),--input-dir $(OUTPUT_DIR)) -p "$(FLASH_PORT)" OpenPuck
 
 # ReversePuck (controller dongle, 28DE:1302) build flags. It has ONE HID interface (core default 2 is fine),
 # so it doesn't need CFG_TUD_HID; it DOES need the deeper vendor TX FIFO to hold the 0xAC paired-pucks list
@@ -73,26 +88,32 @@ UPLOAD = arduino-cli upload -b $(FQBN) -p "$(FLASH_PORT)" OpenPuck
 RP_USB_FLAGS = -DNRF52840_XXAA {build.flags.usb} -DCFG_TUD_TASK_QUEUE_SZ=$(CFG_TUD_TASK_QUEUE_SZ) -DCFG_TUD_VENDOR_TX_BUFSIZE=$(CFG_TUD_VENDOR_TX_BUFSIZE) $(EXTRA_FLAGS)
 RP_UPLOAD = arduino-cli upload -b $(FQBN) -p "$(FLASH_PORT)" ReversePuckFirmware
 
-.PHONY: format format-check check test build build-raytac uf2 package-raytac \
-	flash-raytac deploy-raytac provision-raytac-softdevice build-recovery \
+.PHONY: format format-check check test build build-all build-raytac uf2 \
+	package-raytac flash-raytac deploy-raytac provision-raytac-softdevice \
+	build-recovery \
 	reversepuck reversepuck-flash reversepuck-deploy flash deploy
 
-## Compile the firmware with the required USB flags baked in. Override CFG_TUD_HID / CFG_TUD_TASK_QUEUE_SZ /
-## EXTRA_FLAGS / FQBN as make variables if needed.
+## Compile the firmware for BOARD (default feather) with the required USB flags baked in. Override
+## CFG_TUD_HID / CFG_TUD_TASK_QUEUE_SZ / EXTRA_FLAGS / FQBN as make variables if needed.
+## This does NOT run gen_version.sh -- run it yourself first if you want version provenance baked in. (It
+## must not run here: CI generates git_version.h once with OPK_BUILD_VERSION set, and a regeneration
+## mid-workflow would strip the release version out of every build that follows.)
 build:
-	arduino-cli compile --libraries libraries -b $(FQBN) $(_PATH_FLAGS) --build-property "build.extra_flags=$(USB_EXTRA_FLAGS)" --build-property "compiler.c.elf.extra_flags=$(OPENPUCK_LINK_FLAGS)" OpenPuck
-
-## Build for the Raytac MDBT50Q-CX-40 without replacing its Open DFU bootloader.
-## Like `build`, this does NOT run gen_version.sh -- run it yourself first if you want version provenance
-## baked in. (It must not run here: CI generates git_version.h once with OPK_BUILD_VERSION set, and a
-## regeneration mid-workflow would strip the release version out of every build that follows.)
-build-raytac:
-	mkdir -p build/raytac build/cache/raytac
-	arduino-cli compile --libraries libraries --clean -b adafruit:nrf52:mdbt50qrx \
-		--build-path build/cache/raytac \
-		--output-dir build/raytac \
-		--build-property "build.extra_flags=$(USB_EXTRA_FLAGS) -DOPK_BOARD_MDBT50Q_CX_40=1" \
+	$(if $(BUILD_PATH),mkdir -p $(BUILD_PATH) $(OUTPUT_DIR))
+	arduino-cli compile --libraries libraries -b $(FQBN) $(_PATH_FLAGS) $(PROPS_$(BOARD)) \
+		--build-property "build.extra_flags=$(USB_EXTRA_FLAGS) $(DEFINES_$(BOARD))" \
 		--build-property "compiler.c.elf.extra_flags=$(OPENPUCK_LINK_FLAGS)" OpenPuck
+	$(if $(and $(OUTPUT_DIR),$(_UF2)),./gen_uf2.sh $(OUTPUT_DIR)/OpenPuck.ino.hex $(OUTPUT_DIR)/OpenPuck.ino.uf2)
+
+## Build every board into build/<board> (feather -> build/openpuck). Parallel-safe: `make -j build-all`.
+build-all: $(addprefix build-board-,$(BOARDS))
+
+build-board-%:
+	$(MAKE) build BOARD=$* BUILD_PATH=build/cache/$(OUT_$*) OUTPUT_DIR=build/$(OUT_$*)
+
+## Alias for `make build BOARD=raytac`.
+build-raytac:
+	$(MAKE) build BOARD=raytac
 
 ## Package an existing Raytac build for its factory Nordic Open DFU bootloader.
 package-raytac:
@@ -136,12 +157,12 @@ provision-raytac-softdevice:
 build-recovery:
 	$(MAKE) build BUILD_PATH=$(BUILD_PATH) OUTPUT_DIR=$(OUTPUT_DIR) EXTRA_FLAGS="$(EXTRA_FLAGS) -DOPK_FACTORY_RESET=1"
 
-## Build OpenPuck and convert the .hex into a drag-and-drop .uf2 (build/openpuck/OpenPuck.ino.uf2 by default).
-## Same overrides as `build` (CFG_TUD_HID / EXTRA_FLAGS / FQBN), e.g. a recovery UF2:
+## Build OpenPuck plus a drag-and-drop .uf2 in build/<board> (feather -> build/openpuck). Same overrides
+## as `build` (BOARD / CFG_TUD_HID / EXTRA_FLAGS / FQBN), e.g. a recovery UF2:
 ##   make uf2 EXTRA_FLAGS="-DOPK_FACTORY_RESET=1"
 uf2:
+	@[ -n "$(_UF2)" ] || { echo "BOARD=$(BOARD) has no UF2 bootloader"; exit 1; }
 	$(MAKE) build BUILD_PATH=$(UF2_BUILD_PATH) OUTPUT_DIR=$(UF2_OUTPUT_DIR) EXTRA_FLAGS="$(EXTRA_FLAGS)"
-	./gen_uf2.sh $(UF2_OUTPUT_DIR)/OpenPuck.ino.hex $(UF2_OUTPUT_DIR)/OpenPuck.ino.uf2
 
 ## Compile the ReversePuck controller dongle firmware (28DE:1302) with its WebUSB vendor flags baked in.
 reversepuck:
@@ -162,11 +183,13 @@ reversepuck-deploy:
 ## The board may need DFU/bootloader mode first (double-tap RST): puck (Steam/Lizard) mode drops the CDC port
 ## so arduino-cli can't auto-reset it -- see docs/BUILD_AND_DEPLOY.md.
 flash:
+	@[ -n "$(_UF2)" ] || { echo "BOARD=$(BOARD) is not flashed over UF2/serial DFU; see its targets"; exit 1; }
 	@[ -n "$(FLASH_PORT)" ] || { echo "usage: make flash <port>   e.g. make flash /dev/cu.usbmodem1101   (list ports: arduino-cli board list)"; exit 1; }
 	$(UPLOAD)
 
 ## Build then upload in one step. Usage: make deploy <port>   (same build overrides as `build`).
 deploy:
+	@[ -n "$(_UF2)" ] || { echo "BOARD=$(BOARD) is not flashed over UF2/serial DFU; see its targets"; exit 1; }
 	@[ -n "$(FLASH_PORT)" ] || { echo "usage: make deploy <port>   e.g. make deploy /dev/cu.usbmodem1101"; exit 1; }
 	$(MAKE) build BUILD_PATH=$(BUILD_PATH) OUTPUT_DIR=$(OUTPUT_DIR)
 	$(UPLOAD)

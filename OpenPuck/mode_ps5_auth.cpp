@@ -1,4 +1,5 @@
 #include "mode_ps5_auth.h"
+#include "board_config.h"
 #include "triton.h"
 #include "gamepad_util.h"
 #include "config.h"

@@ -1,13 +1,12 @@
 #include "status_led.h"
+#include "board_config.h"
 #include <Arduino.h>
 
-#if defined(OPK_BOARD_MDBT50Q_CX_40)
+#if defined(OPK_WAKE_LED_GPIO)
 #include <nrf_gpio.h>
 
-// The borrowed RX variant does not map the CX-40's active-low P0.08 LED.
-#define WAKE_LED_PIN NRF_GPIO_PIN_MAP(0, 8)
 #undef WAKE_LED_ON
-#define WAKE_LED_ON LOW
+#define WAKE_LED_ON OPK_WAKE_LED_ON
 #endif
 
 #define WAKE_LED_OFF ((WAKE_LED_ON) == HIGH ? LOW : HIGH)
@@ -18,8 +17,8 @@ static bool g_lit = false;
 
 static void ledWrite(int level)
 {
-#if defined(OPK_BOARD_MDBT50Q_CX_40)
-	nrf_gpio_pin_write(WAKE_LED_PIN, level);
+#if defined(OPK_WAKE_LED_GPIO)
+	nrf_gpio_pin_write(OPK_WAKE_LED_GPIO, level);
 #else
 	digitalWrite(WAKE_LED_PIN_A, level);
 	digitalWrite(WAKE_LED_PIN_B, level);
@@ -28,8 +27,8 @@ static void ledWrite(int level)
 
 void ledInit()
 {
-#if defined(OPK_BOARD_MDBT50Q_CX_40)
-	nrf_gpio_cfg_output(WAKE_LED_PIN);
+#if defined(OPK_WAKE_LED_GPIO)
+	nrf_gpio_cfg_output(OPK_WAKE_LED_GPIO);
 #else
 	pinMode(WAKE_LED_PIN_A, OUTPUT);
 	pinMode(WAKE_LED_PIN_B, OUTPUT);

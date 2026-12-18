@@ -87,19 +87,9 @@ jobs:
           OPK_BUILD_VERSION: ${{ steps.build_version.outputs.version }}
         run: ./gen_version.sh
 
-      - name: Compile OpenPuck
-        run: |
-          mkdir -p build/openpuck build/cache/openpuck
-          make build BUILD_PATH=build/cache/openpuck OUTPUT_DIR=build/openpuck
-
-      - name: Compile MDBT50Q-CX-40
-        run: make build-raytac
-
-      - name: Generate UF2 (OpenPuck)
-        # The Adafruit nRF52 core leaves its UF2 objcopy recipe commented out in
-        # platform.txt, so arduino-cli only emits .hex/.zip. Convert the .hex to
-        # a drag-and-drop .uf2 ourselves.
-        run: ./gen_uf2.sh build/openpuck/OpenPuck.ino.hex build/openpuck/OpenPuck.ino.uf2
+      - name: Compile OpenPuck for every board
+        # Also emits the .uf2 for UF2-bootloader boards (build/openpuck, build/xiao).
+        run: make build-all
 
       - name: Compile ReversePuckFirmware
         run: |
@@ -128,6 +118,14 @@ jobs:
           retention-days: 7
           if-no-files-found: error
           path: build/openpuck/OpenPuck.ino.hex
+
+      - name: Upload XIAO nRF52840 UF2 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: OpenPuck-${{ steps.build_version.outputs.artifact_version }}-xiao-nrf52840.uf2
+          retention-days: 7
+          if-no-files-found: error
+          path: build/xiao/OpenPuck.ino.uf2
 
       - name: Upload ReversePuckFirmware UF2 artifact
         uses: actions/upload-artifact@v7

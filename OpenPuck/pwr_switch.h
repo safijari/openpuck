@@ -13,6 +13,8 @@
 // directly to the nRF's GPIO. This module only knows how to drive one pin; the isolation is on you.
 #pragma once
 
+#include "board_config.h"
+
 #ifndef PWR_SWITCH_PIN
 // Arduino pin number for physical P0.17 ("017" on this SuperMini clone's silkscreen) under the
 // Adafruit Feather core this builds against (variants/feather_nrf52840_express/variant.cpp:

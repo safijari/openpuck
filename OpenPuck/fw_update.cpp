@@ -2,17 +2,19 @@
 // meta-page commit arms it; the next boot applies it from RAM. See fw_update.h for the protocol and the
 // corruption-safety invariant every step here preserves.
 #include "fw_update.h"
+#include "board_config.h"
 #include "rf_journal_layout.h"
 #include "fault_diag.h"
 #include <flash_store.h>
 #include <Arduino.h>
 #include <string.h>
 
-// nRF52840 flash map (Adafruit UF2 bootloader layout): MBR 0x0-0x1000, SoftDevice to 0x26000, app region
-// 0x26000-0xED000, internal LittleFS 0xED000-0xF4000, bootloader 0xF4000+, its settings page at 0xFF000.
+// nRF52840 flash map (Adafruit UF2 bootloader layout): MBR 0x0-0x1000, SoftDevice to OPK_APP_BASE (0x26000
+// for S140 6.1.1, 0x27000 for 7.3.0), app region OPK_APP_BASE-0xED000, internal LittleFS 0xED000-0xF4000,
+// bootloader 0xF4000+, its settings page at 0xFF000.
 // We manage the TOP of the app region: the meta/commit page at 0xEC000 and the staged image right below it,
 // growing downward. Nothing outside [APP_BASE, 0xED000) is ever written except FWUP_BL_SETTINGS (see apply).
-#define FWUP_APP_BASE 0x26000UL
+#define FWUP_APP_BASE OPK_APP_BASE
 #define FWUP_APP_END 0xED000UL
 #define FWUP_META 0xEC000UL
 // internal LittleFS (cfg.bin + bonds.bin) sits between the app region and the bootloader; wiped whole by the
@@ -21,13 +23,12 @@
 #define FWUP_FS_END 0xF4000UL
 #define FWUP_BL_SETTINGS 0xFF000UL
 #define FWUP_PAGE 4096UL
-// The normal application ends immediately before the fixed RF-journal window.
-// The largest staged image starts at 0x8C000, leaving 16 KiB between the
-// journal end (0x88000) and staging. This keeps both update source and target
-// disjoint from learned RF history.
+// The normal application ends immediately before the fixed RF-journal window,
+// and the largest staged image starts above the journal end. This keeps both
+// update source and target disjoint from learned RF history.
 #define FWUP_MAX_IMG (RF_CHANNEL_JOURNAL_BASE - FWUP_APP_BASE)
-static_assert(FWUP_MAX_IMG == 0x60000UL,
-	      "RF journal layout changed the WebUSB application cap");
+static_assert(FWUP_MAX_IMG >= 0x5F000UL,
+	      "RF journal layout shrank the WebUSB application cap");
 static_assert(RF_CHANNEL_JOURNAL_END <=
 		      ((FWUP_META - FWUP_MAX_IMG) & ~(FWUP_PAGE - 1UL)),
 	      "RF journal overlaps staged WebUSB firmware storage");
