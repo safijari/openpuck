@@ -166,8 +166,18 @@ static void hidGyroBuild(uint8_t usbSlot, uint8_t slot, uint8_t out[63])
 		 ((b & TB_STEAM) ? 0x01 : 0);
 	out[7] = g_in[slot].lt;
 	out[8] = g_in[slot].rt;
+	// DS4 sensor timestamp: 16-bit counter in 5.33 us units (wraps ~0.35 s). hid-playstation
+	// accumulates it into MSC_TIMESTAMP and SDL derives its sensor timestamps from it. Leaving it
+	// 0 freezes both at 0, and consumers that gate on an advancing timestamp (Cemu does, on the
+	// DSU and SDL paths alike) then discard every IMU sample.
+	uint16_t imuTs = (uint16_t)((g_in[slot].imuTimestampUs * 3u) / 16u);
+	out[9] = (uint8_t)(imuTs & 0xFF);
+	out[10] = (uint8_t)((imuTs >> 8) & 0xFF);
 	PsImuFrame imu = psImuFromSteam(g_in[slot]);
-	le16(out + 12, imu.gx);
+	// DS4 gyro X (pitch) runs opposite to the DualSense/SC2 frame: negate here, not in
+	// psImuFromSteam, so the PS5 personality (and evdevhook2's DS5 table, which is "x+y-z-")
+	// keeps its current, correct sign.
+	le16(out + 12, (int16_t)(-imu.gx));
 	le16(out + 14, imu.gy);
 	le16(out + 16, imu.gz);
 	le16(out + 18, imu.ax);
