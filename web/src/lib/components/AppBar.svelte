@@ -5,6 +5,7 @@
 	import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
 	import EraserIcon from '@lucide/svelte/icons/eraser';
 	import HardDriveDownloadIcon from '@lucide/svelte/icons/hard-drive-download';
+	import HistoryIcon from '@lucide/svelte/icons/history';
 	import MenuIcon from '@lucide/svelte/icons/menu';
 	import MoonIcon from '@lucide/svelte/icons/moon';
 	import PanelsTopLeftIcon from '@lucide/svelte/icons/panels-top-left';
@@ -257,6 +258,17 @@
 	>
 		Beta {ui.beta ? 'on' : ''}
 	</button>
+
+	<!-- The hand-written panel is kept at docs/legacy.html for reference; a link
+	     here (and one back from that page) is the only path between them. -->
+	<a
+		href="./legacy.html"
+		class="btn preset-tonal-surface flex items-center gap-1.5 text-sm"
+		title="Open the previous hand-written panel"
+	>
+		<HistoryIcon size={15} />
+		<span class="hidden lg:inline">Legacy</span>
+	</a>
 
 	<div class="hidden items-center gap-1.5 xl:flex" role="group" aria-label="Device actions">
 		{#each shownActions as a (a.id)}
