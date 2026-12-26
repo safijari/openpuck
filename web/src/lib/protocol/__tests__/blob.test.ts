@@ -69,6 +69,14 @@ describe('parseBlob', () => {
 		expect(parseBlob(p).caps.panelUpdate).toBe(true);
 	});
 
+	it('gates the Joy-Con 2 cap at v23', () => {
+		const p = buildBlob();
+		p[0] = 22;
+		expect(parseBlob(p).caps.joycon2).toBe(false);
+		p[0] = 23;
+		expect(parseBlob(p).caps.joycon2).toBe(true);
+	});
+
 	it('gates the post-v17 features off on a v17 puck', () => {
 		expect(s.caps).toMatchObject({
 			panelUpdate: true,

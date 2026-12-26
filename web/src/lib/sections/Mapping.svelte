@@ -35,8 +35,11 @@
 	const set = (off: number, v: number) => device.setField(typeField(current, off), v);
 	const ledLabel = (v: number) => (v === 0 ? 'Auto' : `${v}%`);
 
-	// The Joy-Con 2 optical mouse is a Switch-type-only trackpad mode (PS_MOUSE).
-	const stickOpts = $derived(current === 1 ? [...PAD_STICK_OPTS, PAD_MOUSE_OPT] : PAD_STICK_OPTS);
+	// The Joy-Con 2 optical mouse is a Switch-type-only trackpad mode (PS_MOUSE),
+	// offered only to firmware that actually carries mode 14 (status blob v23+).
+	const stickOpts = $derived(
+		current === 1 && status?.caps.joycon2 ? [...PAD_STICK_OPTS, PAD_MOUSE_OPT] : PAD_STICK_OPTS,
+	);
 </script>
 
 <Panel title="Button mapping">
@@ -147,7 +150,7 @@
 					</label>
 				{/each}
 
-				{#if current === 1}
+				{#if current === 1 && status?.caps.joycon2}
 					<div class="text-app-muted text-[11px] font-semibold tracking-wider uppercase pt-1">
 						Joy-Con 2 BLE pairing
 					</div>

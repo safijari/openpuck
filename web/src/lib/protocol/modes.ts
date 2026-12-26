@@ -2,6 +2,8 @@
 // buttons and put the explanation in two dense paragraphs underneath; the
 // per-mode text below is that copy, split back onto the mode it describes.
 
+import type { Caps } from './blob';
+
 export interface ModeDef {
 	id: number;
 	name: string;
@@ -9,6 +11,9 @@ export interface ModeDef {
 	/** Long-form note, shown in the card's info popover. */
 	detail?: string;
 	tags: string[];
+	/** Capability the connected firmware must report (status-blob caps), or the
+	 *  mode hides from the picker and the chord dropdowns. Undefined = always. */
+	requiresCap?: keyof Caps;
 }
 
 /** Every USB mode the panel can switch to, in the order they are shown. */
@@ -96,6 +101,7 @@ export const MODES: ModeDef[] = [
 			"The trackpads can drive Switch 2's optical mouse (set a pad to Mouse (Joy-Con 2) on the Switch mapping " +
 			'tab); bonds persist and auto-reconnect across reboots.',
 		tags: ['console', 'gyro', 'trackpad'],
+		requiresCap: 'joycon2',
 	},
 ];
 
