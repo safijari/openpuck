@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { device } from '$lib/state/device.svelte';
 	import { padStickField, typeField, FIELD, TYPE_OFF } from '$lib/protocol/fields';
+	import { WAKE_STATE_NAMES } from '$lib/protocol/blob';
 	import {
 		BACK_LABELS,
 		etypeForMode,
@@ -15,6 +16,7 @@
 	import Toggle from '$lib/components/Toggle.svelte';
 	import InfoPopover from '$lib/components/InfoPopover.svelte';
 	import GateBadge from '$lib/components/GateBadge.svelte';
+	import ConfirmDialog, { type ConfirmSpec } from '$lib/components/ConfirmDialog.svelte';
 
 	const status = $derived(device.status);
 	const activeEt = $derived(status ? etypeForMode(status.mode) : -1);
@@ -40,6 +42,26 @@
 	const stickOpts = $derived(
 		current === 1 && status?.caps.joycon2 ? [...PAD_STICK_OPTS, PAD_MOUSE_OPT] : PAD_STICK_OPTS,
 	);
+
+	// Console-wake registration wipes the stored bond, so it gets the destructive-action dialog.
+	let confirming = $state<ConfirmSpec | null>(null);
+	const wakeBusy = $derived(!!status && status.wake.state !== 0);
+	function askRegisterWake() {
+		confirming = {
+			title: 'Register the console for wake?',
+			body: [
+				'The puck advertises a fresh BLE pairing identity (Joy-Con 2 R) and borrows the radio for up to two minutes.',
+				'On the console, open Controllers → Change Grip/Order and wait for the puck to appear.',
+			],
+			bullets: [
+				'This erases any existing console bond -- including a Joy-Con 2 mode pairing -- and registers from scratch.',
+				'If the console never completes the registration, wake stays unavailable until you register again.',
+			],
+			confirmLabel: 'Register',
+			danger: true,
+			onConfirm: () => device.setField(FIELD.wakeCtl, 1),
+		};
+	}
 </script>
 
 <Panel title="Button mapping">
@@ -150,7 +172,10 @@
 					</label>
 				{/each}
 
-				{#if current === 1 && status?.caps.joycon2}
+				<!-- The pair/bind triggers drive mode 14's BLE device, which only exists (and only
+				     owns the radio) while Joy-Con 2 mode is active -- offering them in other Switch
+				     modes would start a BLE session that fights rf_link for NRF_RADIO. -->
+				{#if current === 1 && status?.caps.joycon2 && status?.mode === 14}
 					<div class="text-app-muted text-[11px] font-semibold tracking-wider uppercase pt-1">
 						Joy-Con 2 BLE pairing
 					</div>
@@ -175,7 +200,52 @@
 						controller for 1 s. Bonds persist across reboots.
 					</p>
 				{/if}
+
+				{#if current === 1 && status?.caps.wake && status?.mode === 4}
+					<div class="flex items-center gap-2 pt-1">
+						<div class="text-app-muted text-[11px] font-semibold tracking-wider uppercase">Console wake (Switch 2)</div>
+						<GateBadge ok={status?.caps.wake} requires="v24" />
+					</div>
+					<div class="text-sm">
+						{#if status?.wake.registered}
+							Console: <span class="text-success-600-400">registered</span>
+						{:else}
+							Console: <span class="text-app-muted">not registered</span>
+						{/if}
+						{#if status && wakeBusy}
+							<span class="text-app-muted">
+								({WAKE_STATE_NAMES[status.wake.state] ?? `state ${status.wake.state}`})
+							</span>
+						{/if}
+					</div>
+					<Toggle
+						label="Wake on QAM hold"
+						checked={!!status?.wake.enabled}
+						onChange={(next) => device.setField(FIELD.wakeEn, next ? 1 : 0)}
+					/>
+					<div class="flex flex-wrap gap-2">
+						<button type="button" class="btn preset-tonal-surface btn-sm" disabled={wakeBusy} onclick={askRegisterWake}>
+							Register console…
+						</button>
+						<button
+							type="button"
+							class="btn preset-tonal-surface btn-sm"
+							disabled={!status?.wake.registered || wakeBusy}
+							onclick={() => device.setField(FIELD.wakeCtl, 2)}
+						>
+							Wake now
+						</button>
+					</div>
+					<p class="text-app-muted text-xs">
+						Hold QAM (the 3-dot button) for half a second to wake a sleeping Switch 2 and clear its lock screen. The
+						puck borrows the radio for a few seconds, so the controller goes silent meanwhile and re-acquires on its own
+						after. Register once first: Change Grip/Order on the console, then Register here. The bond is shared with
+						Joy-Con 2 mode -- registering in either arms both.
+					</p>
+				{/if}
 			</div>
 		</div>
 	{/if}
 </Panel>
+
+<ConfirmDialog spec={confirming} onCancel={() => (confirming = null)} />

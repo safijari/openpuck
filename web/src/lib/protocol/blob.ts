@@ -61,6 +61,9 @@ export const RESET_NAMES = [
 /** watchdog / lockup / hardfault -- a real crash worth reporting (issue #72). */
 export const RESET_FAULT_CODES = new Set([3, 4, 5]);
 
+/** BLE console-wake excursion states, indexed by Jc2WakeState in jc2_wake.h. */
+export const WAKE_STATE_NAMES = ['idle', 'advertising', 'unlocking', 'registering', 'teardown'] as const;
+
 /** Firmware defaults for the D-pad chords: PS3, DS4 game, PS5 game, Switch HORIPAD. */
 export const CHORD_DPAD_DEF = [9, 8, 7, 2];
 
@@ -124,6 +127,9 @@ export interface Caps {
 	/** v23: Switch 2 Joy-Con 2 (mode 14 + field-102 pair trigger). Marker only --
 	 *  no payload bytes were added, the version number itself is the advertisement. */
 	joycon2: boolean;
+	/** v24: Switch BLE console wake (jc2_wake): blob p[197..199] registered/state/enable +
+	 *  fields 103 (register / wake now) and 104 (enable). */
+	wake: boolean;
 }
 
 export interface DeviceStatus {
@@ -177,6 +183,8 @@ export interface DeviceStatus {
 	caps: Caps;
 	/** Emulate a Steam Machine's internal receiver instead of a controller puck. */
 	machine: boolean;
+	/** Switch BLE console wake (jc2_wake); zeros when the puck predates v24. */
+	wake: { registered: boolean; enabled: boolean; state: number };
 }
 
 const u16 = (p: Uint8Array, o: number) => p[o] | (p[o + 1] << 8);
@@ -211,6 +219,7 @@ export function parseBlob(p: Uint8Array): DeviceStatus {
 		rf: p.length > 194 && (p[194] === 0x52 || p[179] === 0x52),
 		machine: protocol >= 21 && p.length > 179,
 		joycon2: protocol >= 23,
+		wake: protocol >= 24 && p.length > 197,
 		slots: p.length >= 73,
 		slotStats: p.length >= 179,
 		typeConfig: p.length >= 73 + TYPE_COUNT * 9,
@@ -365,5 +374,10 @@ export function parseBlob(p: Uint8Array): DeviceStatus {
 		caps,
 		// 0xEE = on. The byte predates the name: v14/v17 used it for a relay field.
 		machine: p.length > 179 && p[179] === 0xee,
+		wake: {
+			registered: caps.wake && !!p[195],
+			enabled: caps.wake && p.length > 197 && !!p[197],
+			state: caps.wake && p.length > 196 ? p[196] : 0,
+		},
 	};
 }

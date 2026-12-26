@@ -50,6 +50,14 @@ typedef struct {
 	bool game_ready;
 	bool both_ready_fired;
 	bool fresh_sync_pair;
+	/*
+	 * OpenPuck delta (see NOTICE.md): console-wake excursion state.
+	 * wake_pending arms the 0x81 wake byte in every advert the FSM (re)starts;
+	 * halted freezes the advert/reconnect FSM so a finished wake hands the
+	 * radio back instead of advertising forever.
+	 */
+	bool wake_pending;
+	bool halted;
 	volatile bool bond_dirty;
 	bool adv_use_reconnect[JC2_MAX_LINKS];
 	uint32_t adv_switch_ms;
@@ -80,6 +88,19 @@ void jc2_start(jc2_device_t *dev, uint32_t now_ms);
 
 /* Disconnect active links, optionally rotate MAC epoch & wipe bonds, and advertise. */
 void jc2_start_pairing(jc2_device_t *dev, bool clear_bonds, uint32_t now_ms);
+
+/*
+ * OpenPuck delta (see NOTICE.md): console-wake control.
+ *
+ * jc2_request_wake(dev, true, now) arms the wake byte and restarts advertising
+ * immediately so a sleeping console sees 0x81 on its next scan; (dev, false,
+ * now) disarms it. jc2_halt(dev) is the end of an excursion: stop advertising,
+ * drop any link, and freeze the FSM (jc2_poll then only drains callbacks and
+ * flushes a dirty bond) so the radio can be handed back to another 2.4 GHz
+ * protocol. A halted device stays halted until jc2_init() resets it.
+ */
+void jc2_request_wake(jc2_device_t *dev, bool on, uint32_t now_ms);
+void jc2_halt(jc2_device_t *dev);
 
 /*
  * Pulse virtual grip registration buttons for Switch 2 "Change Grip/Order"

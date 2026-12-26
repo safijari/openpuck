@@ -97,6 +97,8 @@ static void start_adv_for_side(jc2_device_t *dev, uint8_t side, uint32_t now_ms)
 	dev->adv_switch_ms = now_ms;
 	jc2_proto_build_adv(&dev->proto, side, dev->adv_use_reconnect[side],
 			    adv31, srsp, &srsp_len);
+	if (dev->wake_pending)
+		jc2_proto_adv_set_wake(adv31, true);
 	jc2_ll_start_adv(side, adv31, sizeof(adv31), srsp, srsp_len);
 }
 
@@ -474,6 +476,43 @@ void jc2_start_pairing(jc2_device_t *dev, bool clear_bonds, uint32_t now_ms)
 	start_adv_for_side(dev, primary_adv_side(dev), dev->last_poll_ms);
 }
 
+void jc2_request_wake(jc2_device_t *dev, bool on, uint32_t now_ms)
+{
+	uint32_t bh;
+
+	if (!dev)
+		return;
+	dev->wake_pending = on;
+	if (!on || !dev->started || dev->halted)
+		return;
+	/*
+	 * A live advertiser does not pick up new payload bytes, so restart it
+	 * with the wake byte already set -- the console must not see a
+	 * plain "hello" advert first. Caller keeps a single-side device for
+	 * wake excursions; primary_adv_side() then is the bonded side.
+	 */
+	bh = jc2_ll_lock_bottom_half();
+	dev->last_poll_ms = now_ms ? now_ms : 1u;
+	jc2_ll_stop_adv();
+	start_adv_for_side(dev, primary_adv_side(dev), dev->last_poll_ms);
+	jc2_ll_unlock_bottom_half(bh);
+}
+
+void jc2_halt(jc2_device_t *dev)
+{
+	if (!dev)
+		return;
+	dev->halted = true;
+	dev->wake_pending = false;
+	if (!dev->started)
+		return;
+	jc2_ll_stop_adv();
+	if (jc2_ll_is_connected(JC2_SIDE_RIGHT))
+		jc2_ll_disconnect(JC2_SIDE_RIGHT, 0x13u);
+	if (jc2_ll_is_connected(JC2_SIDE_LEFT))
+		jc2_ll_disconnect(JC2_SIDE_LEFT, 0x13u);
+}
+
 void jc2_pulse_grip_lr(jc2_device_t *dev, uint32_t now_ms, uint32_t duration_ms)
 {
 	if (!dev)
@@ -740,6 +779,16 @@ void jc2_poll(jc2_device_t *dev, uint32_t now_ms)
 	dev->last_poll_ms = now;
 	jc2_ll_poll();
 	drain_pending_callbacks(dev);
+	/*
+	 * Halted (OpenPuck delta): an excursion is tearing down or done. Keep
+	 * draining LL events and the dirty bond -- the disconnect's TERMINATE
+	 * and a registration's key save both land here -- but never restart the
+	 * advert FSM, or the radio never comes home.
+	 */
+	if (dev->halted) {
+		flush_pending_bond(dev, now);
+		return;
+	}
 	update_adv_fsm(dev, now);
 	flush_pending_bond(dev, now);
 }

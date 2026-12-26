@@ -4,6 +4,7 @@
 #include "config.h"
 #include "haptics.h"
 #include "bonds.h"
+#include "jc2_wake.h"
 #include "rf_link.h"
 #include "usb_mount.h"
 #include "usb_tx.h"
@@ -952,8 +953,34 @@ void SwitchProController::mountSlots(uint8_t k)
 		USBDevice.addInterface(g_swPro[u]);
 	}
 }
+// QAM (3-dot) hold -> BLE console wake. pair-raught's wake macro: a deliberate
+// hold borrows the radio to wake a sleeping Switch 2; a short press stays the
+// mapped QAM function (Capture by default). Fires once per hold, and only
+// between excursions -- while one runs the RF feed is frozen, so a still-held
+// QAM cannot retrigger.
+static uint32_t s_qamHoldMs = 0;
+static bool s_qamFired = false;
+static void swProQamWakeTick(uint32_t now)
+{
+	uint8_t slot =
+		(g_curSlot >= 0 && g_curSlot < NSLOT) ? (uint8_t)g_curSlot : 0u;
+	if (g_in[slot].buttons & TB_QAM) {
+		if (s_qamHoldMs == 0)
+			s_qamHoldMs = now;
+		else if (!s_qamFired &&
+			 (uint32_t)(now - s_qamHoldMs) >= JC2_WAKE_HOLD_MS) {
+			s_qamFired = true;
+			jc2WakeRequest(now);
+		}
+	} else {
+		s_qamHoldMs = 0;
+		s_qamFired = false;
+	}
+}
+
 void SwitchProController::task()
 {
+	swProQamWakeTick(millis());
 	for (uint8_t s = 0; s < g_usbMountCount; s++) {
 		if (!g_swPro[s].ready())
 			continue;
@@ -983,4 +1010,10 @@ void SwitchProController::task()
 		switchProBuild((uint8_t)s, p);
 		usbTxHid(&g_swPro[s], 0x30, p, sizeof p);
 	}
+}
+
+bool SwitchProController::pollRadioCoex()
+{
+	jc2WakePoll(millis());
+	return jc2WakeRadioOwned();
 }

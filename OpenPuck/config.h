@@ -208,6 +208,11 @@ extern uint8_t g_swGyroLegacy;
 // persist g_swGyroLegacy to its flash file
 void swProSaveCfg();
 
+// Switch-mode BLE console wake (jc2_wake.cpp): in Switch Pro mode a held QAM borrows the radio for a short
+// libjoycon2 BLE excursion that wakes a sleeping Switch 2 (pair-raught's wake macro) and clears its lock
+// screen. Persisted in the Cfg tail; on by default. Console "JC2WAKE_EN <0|1>" / WebUSB field 104.
+extern uint8_t g_swWakeEn;
+
 // RF poll cadence: 250 Hz (4000 us) -- matches the real Valve puck's rate. The controller does NOT stream
 // on its own; the puck POLLS (short frame) and the controller auto-ACKs one input frame per poll (RE air
 // capture, nrf-sniffer HANDOFF.md), and it stuffs fresh IMU into every report, so the DELIVERED report

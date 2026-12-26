@@ -12,9 +12,11 @@
 #include "config.h"
 #include "gamepad_util.h"
 #include "jc2_pad_mouse.h"
+#include "jc2_wake.h"
 #include "mode_joycon2_ble.h"
 #include "rf_link.h"
 #include "src/libjoycon2/jc2_crypto.h"
+#include "src/libjoycon2/jc2_ll_loopback.h"
 #include "src/libjoycon2/jc2_proto.h"
 #include "triton.h"
 
@@ -27,6 +29,7 @@ uint8_t g_back[4] = {};
 uint8_t g_qamMap = 0;
 uint8_t g_padStick[2] = { PS_OFF, PS_MOUSE };
 uint8_t g_swGyroLegacy = 0;
+uint8_t g_swWakeEn = 1;
 uint8_t g_usbMode = MODE_SW_JC2;
 int g_curSlot = 0;
 int g_mDiv = 64;
@@ -411,6 +414,141 @@ static void test_vendored_libjoycon2_integration(void)
 	assert(!st.has_ltk[0] && !st.has_ltk[1]);
 }
 
+// ---- Switch BLE console wake (jc2_wake) ----
+
+static jc2_bond_t wake_test_bond(void)
+{
+	jc2_bond_t b;
+	memset(&b, 0, sizeof b);
+	b.magic = JC2_BOND_MAGIC;
+	b.has_host = 1;
+	b.has_ltk[JC2_SIDE_RIGHT] = 1;
+	static const uint8_t host[6] = { 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF };
+	memcpy(b.host_addr, host, 6);
+	for (int i = 0; i < 16; i++)
+		b.ltk[JC2_SIDE_RIGHT][i] = (uint8_t)(i + 1);
+	return b;
+}
+
+static void test_wake_adv_payload_and_giveup(void)
+{
+	jc2WakeTestReset();
+	jc2_bond_t bond = wake_test_bond();
+	jc2WakeTestSeedBond(&bond);
+	g_usbMode = MODE_SW_PRO;
+	g_swWakeEn = 1;
+	g_curSlot = 0;
+
+	assert(!jc2WakeRadioOwned());
+	assert(jc2WakeState() == JC2_WAKE_IDLE);
+	jc2WakeRequest(1000u);
+	assert(jc2WakeRadioOwned());
+	assert(jc2WakeState() == JC2_WAKE_ADVERTISING);
+	assert(jc2WakeRegistered());
+
+	uint8_t side = 0xFFu, mac[6], adv[31], srsp[31];
+	uint8_t adv_len = 0, srsp_len = 0;
+	assert(jc2_lb_get_adv(&side, mac, adv, &adv_len, srsp, &srsp_len));
+	assert(side == JC2_SIDE_RIGHT);
+	assert(adv_len == 31u);
+	assert(adv[4] == 0xFFu);
+	assert(adv[5] == 0x53u && adv[6] == 0x05u); // Nintendo 0x0553
+	assert(adv[12] == 0x66u && adv[13] == 0x20u); // Joy-Con 2 (R) PID
+	assert(adv[16] == 0x81u); // the WAKE byte is armed
+	assert(memcmp(&adv[17], bond.host_addr, 6) == 0); // invites its console
+
+	// No console answers: give up at the deadline, tear down, radio home.
+	jc2WakePoll(1000u + JC2_WAKE_GIVEUP_MS - 1u);
+	assert(jc2WakeState() == JC2_WAKE_ADVERTISING);
+	jc2WakePoll(1000u + JC2_WAKE_GIVEUP_MS + 1u);
+	assert(jc2WakeState() == JC2_WAKE_TEARDOWN);
+	jc2WakePoll(1000u + JC2_WAKE_GIVEUP_MS + 2u);
+	assert(!jc2WakeRadioOwned());
+	assert(jc2WakeState() == JC2_WAKE_IDLE);
+	assert(!jc2_lb_get_adv(NULL, NULL, NULL, NULL, NULL, NULL));
+
+	// The next wake re-inits the device and advertises again.
+	jc2WakeRequest(5000u);
+	assert(jc2WakeRadioOwned());
+	assert(jc2_lb_get_adv(&side, mac, adv, &adv_len, srsp, &srsp_len));
+	assert(adv[16] == 0x81u);
+	jc2WakeTestReset();
+}
+
+static void test_wake_refusals_and_register(void)
+{
+	jc2WakeTestReset();
+	g_usbMode = MODE_SW_PRO;
+	g_swWakeEn = 1;
+
+	// No bond: a wake request refuses and stays idle.
+	jc2WakeRequest(100u);
+	assert(!jc2WakeRadioOwned());
+	assert(jc2WakeState() == JC2_WAKE_IDLE);
+
+	jc2_bond_t bond = wake_test_bond();
+	jc2WakeTestSeedBond(&bond);
+
+	// Disabled by config: refuses even with a bond.
+	g_swWakeEn = 0;
+	jc2WakeRequest(200u);
+	assert(!jc2WakeRadioOwned());
+
+	// Wrong mode: refuses even enabled + bonded (radio ownership is only
+	// wired into Switch Pro's pollRadioCoex).
+	g_swWakeEn = 1;
+	g_usbMode = MODE_SW_JC2;
+	jc2WakeRequest(300u);
+	assert(!jc2WakeRadioOwned());
+
+	// Registration: pairing advert -- no wake byte, no console in the
+	// reconnect field -- and it wipes the stored bond on the way.
+	g_usbMode = MODE_SW_PRO;
+	jc2WakeRegisterStart(400u);
+	assert(jc2WakeRadioOwned());
+	assert(jc2WakeState() == JC2_WAKE_REGISTER);
+	uint8_t side = 0xFFu, mac[6], adv[31], srsp[31];
+	uint8_t adv_len = 0, srsp_len = 0;
+	assert(jc2_lb_get_adv(&side, mac, adv, &adv_len, srsp, &srsp_len));
+	assert(side == JC2_SIDE_RIGHT);
+	assert(adv[16] == 0x00u);
+	for (int i = 17; i < 23; i++)
+		assert(adv[i] == 0x00u);
+
+	jc2WakePoll(400u + JC2_WAKE_REG_GIVEUP_MS + 1u);
+	assert(jc2WakeState() == JC2_WAKE_TEARDOWN);
+	jc2WakePoll(400u + JC2_WAKE_REG_GIVEUP_MS + 2u);
+	assert(!jc2WakeRadioOwned());
+	assert(!jc2WakeRegistered());
+
+	// Bond wiped by the failed registration: a wake now refuses.
+	jc2WakeRequest(200000u);
+	assert(!jc2WakeRadioOwned());
+	jc2WakeTestReset();
+	g_usbMode = MODE_SW_JC2;
+}
+
+static void test_wake_unlock_timing(void)
+{
+	assert(JC2_WAKE_UNLOCK_DONE_MS == 4560u);
+	assert(jc2WakeUnlockButtons(0u) == JC2_BTN_HOME);
+	assert(jc2WakeUnlockButtons(JC2_WAKE_HOME_MS - 1u) == JC2_BTN_HOME);
+	assert(jc2WakeUnlockButtons(JC2_WAKE_HOME_MS) == 0u);
+	assert(jc2WakeUnlockButtons(JC2_WAKE_DELAY_MS - 1u) == 0u);
+	assert(jc2WakeUnlockButtons(JC2_WAKE_DELAY_MS) == JC2_BTN_B);
+	assert(jc2WakeUnlockButtons(JC2_WAKE_DELAY_MS + JC2_WAKE_DOWN_MS -
+				    1u) == JC2_BTN_B);
+	assert(jc2WakeUnlockButtons(JC2_WAKE_DELAY_MS + JC2_WAKE_DOWN_MS) ==
+	       0u);
+	uint32_t cycle = JC2_WAKE_DOWN_MS + JC2_WAKE_UP_MS;
+	assert(jc2WakeUnlockButtons(JC2_WAKE_DELAY_MS + cycle) == JC2_BTN_B);
+	assert(jc2WakeUnlockButtons(JC2_WAKE_DELAY_MS + 3u * cycle +
+				    JC2_WAKE_DOWN_MS - 1u) == JC2_BTN_B);
+	assert(jc2WakeUnlockButtons(JC2_WAKE_DELAY_MS +
+				    JC2_WAKE_PRESSES * cycle) == 0u);
+	assert(jc2WakeUnlockButtons(JC2_WAKE_UNLOCK_DONE_MS - 1u) == 0u);
+}
+
 int main(void)
 {
 	test_mode_constants();
@@ -419,6 +557,9 @@ int main(void)
 	test_pad_mouse_settle_deadband_and_scale();
 	test_pad_mouse_click_damp_linger_and_coast();
 	test_vendored_libjoycon2_integration();
-	printf("PASS: OpenPuck Joy-Con 2 host tests (6/6 suites)\n");
+	test_wake_adv_payload_and_giveup();
+	test_wake_refusals_and_register();
+	test_wake_unlock_timing();
+	printf("PASS: OpenPuck Joy-Con 2 host tests (9/9 suites)\n");
 	return 0;
 }
