@@ -1058,8 +1058,18 @@ void SteamPuckController::task()
 			last43[s] = millis();
 		}
 	}
-	// Reset edge state for slots that are no longer used/ready (so a re-bond sees a fresh edge).
+	// Reset edge state for slots that are no longer used, or when the bus itself went away (so a
+	// re-bond, or a replug onto a different host, sees a fresh connect edge).
+	//
+	// This must NOT key on hid[s].ready(): that is not "the interface exists", it is "the endpoint is
+	// not busy" (tud_ready() && !busy), and usb_tx.cpp keeps a streaming slot's endpoint busy until the
+	// host polls it. On a slot pushing 0x45 at 250Hz that made this loop clear usbConn[] almost every
+	// pass; the next pass then read conn != usbConn[s] as a FRESH CONNECT EDGE and pushed another
+	// 0x79=02, bypassing the 750ms resend gate (that gate only guards the non-edge branch). Measured at
+	// ~730 0x79/s on the connected slot -- exactly the unconditional resend the comment above warns
+	// about, and self-reinforcing, since each extra send keeps the endpoint busier still.
+	const bool mounted = USBDevice.mounted();
 	for (int s = 0; s < NSLOT; s++)
-		if (!g_slot[s].used || !hid[s].ready())
+		if (!g_slot[s].used || !mounted)
 			usbConn[s] = false;
 }
