@@ -39,11 +39,22 @@
 	};
 	const tagClass = (t: string) => TAG_CLASS[t] ?? 'bg-app-hover text-app-muted';
 
+	// A mode the connected firmware can't run stays out of the picker and the
+	// chord dropdowns; disconnected, everything shows (the controls are inert
+	// until a puck connects anyway).
+	const modeSupported = (id: number) => {
+		const cap = MODES.find((m) => m.id === id)?.requiresCap;
+		return !cap || !status || status.caps[cap];
+	};
+
 	// The face chords skip modes 7 and 8; the D-pad chords offer every mode.
 	// Those two drop WebUSB entirely, so a chord is the only way into them --
 	// and back4+A is always the way back out.
-	const FACE_OPTIONS = MODE_NAMES.map((name, id) => ({ id, name })).filter((m) => m.id !== 7 && m.id !== 8);
-	const DPAD_OPTIONS = MODE_NAMES.map((name, id) => ({ id, name }));
+	const FACE_OPTIONS = $derived(
+		MODE_NAMES.map((name, id) => ({ id, name })).filter((m) => m.id !== 7 && m.id !== 8 && modeSupported(m.id)),
+	);
+	const DPAD_OPTIONS = $derived(MODE_NAMES.map((name, id) => ({ id, name })).filter((m) => modeSupported(m.id)));
+	const visibleModes = $derived(MODES.filter((m) => !m.requiresCap || !status || status.caps[m.requiresCap]));
 </script>
 
 <div class="space-y-4">
@@ -58,7 +69,7 @@
 		<!-- 11 naked buttons became cards: the selected one is obvious, and each
 		     mode carries its own description instead of two shared paragraphs. -->
 		<div class="grid gap-2.5 autofill-[230px]">
-			{#each MODES as m (m.id)}
+			{#each visibleModes as m (m.id)}
 				{@const active = status?.mode === m.id}
 				<button
 					type="button"

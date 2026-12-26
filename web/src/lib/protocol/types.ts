@@ -125,6 +125,9 @@ export const PAD_STICK_OPTS: [number, string][] = [
 	[2, 'Right stick'],
 ];
 
+/** Switch 2's optical sensor; only offered on the Switch type tab (firmware PS_MOUSE). */
+export const PAD_MOUSE_OPT: [number, string] = [3, 'Mouse (Joy-Con 2)'];
+
 /** Trackpad -> stick selects, indexed left then right. */
 export const PAD_STICK_LABELS = ['Left trackpad → stick', 'Right trackpad → stick'];
 
@@ -146,6 +149,7 @@ export function etypeForMode(m: number): number {
 			return 0;
 		case 2:
 		case 4:
+		case 14:
 			return 1;
 		case 6:
 		case 8:

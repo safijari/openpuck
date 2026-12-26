@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { device } from '$lib/state/device.svelte';
-	import { padStickField, typeField, TYPE_OFF } from '$lib/protocol/fields';
+	import { padStickField, typeField, FIELD, TYPE_OFF } from '$lib/protocol/fields';
 	import {
 		BACK_LABELS,
 		etypeForMode,
+		PAD_MOUSE_OPT,
 		PAD_STICK_LABELS,
 		PAD_STICK_OPTS,
 		targetOptions,
@@ -33,6 +34,12 @@
 
 	const set = (off: number, v: number) => device.setField(typeField(current, off), v);
 	const ledLabel = (v: number) => (v === 0 ? 'Auto' : `${v}%`);
+
+	// The Joy-Con 2 optical mouse is a Switch-type-only trackpad mode (PS_MOUSE),
+	// offered only to firmware that actually carries mode 14 (status blob v23+).
+	const stickOpts = $derived(
+		current === 1 && status?.caps.joycon2 ? [...PAD_STICK_OPTS, PAD_MOUSE_OPT] : PAD_STICK_OPTS,
+	);
 </script>
 
 <Panel title="Button mapping">
@@ -136,12 +143,38 @@
 							disabled={!status?.caps.padStick}
 							onchange={(e) => device.setField(padStickField(current, pad as 0 | 1), +e.currentTarget.value)}
 						>
-							{#each PAD_STICK_OPTS as [v, l] (v)}
+							{#each stickOpts as [v, l] (v)}
 								<option value={v}>{l}</option>
 							{/each}
 						</select>
 					</label>
 				{/each}
+
+				{#if current === 1 && status?.caps.joycon2}
+					<div class="text-app-muted text-[11px] font-semibold tracking-wider uppercase pt-1">
+						Joy-Con 2 BLE pairing
+					</div>
+					<div class="flex flex-wrap gap-2">
+						<button
+							type="button"
+							class="btn preset-tonal-surface btn-sm"
+							onclick={() => device.setField(FIELD.jc2Pair, 1)}
+						>
+							Re-Pair BLE (L + R)
+						</button>
+						<button
+							type="button"
+							class="btn preset-tonal-surface btn-sm"
+							onclick={() => device.setField(FIELD.jc2Pair, 2)}
+						>
+							Press L + R (Bind Grip)
+						</button>
+					</div>
+					<p class="text-app-muted text-xs">
+						On Switch 2, open Controllers → Change Grip/Order, then trigger Re-Pair while holding Steam + View on the
+						controller for 1 s. Bonds persist across reboots.
+					</p>
+				{/if}
 			</div>
 		</div>
 	{/if}

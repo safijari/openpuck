@@ -8,9 +8,9 @@
 
 	const status = $derived(device.status);
 
-	// The trackpad cursor only applies in Xbox (1) and Lizard (3); the original
-	// dimmed the whole card in every other mode rather than hiding it.
-	const mouseActive = $derived(status?.mode === 1 || status?.mode === 3);
+	// The trackpad cursor only applies in Xbox (1), Lizard (3) and Joy-Con 2 (14);
+	// the original dimmed the whole card in every other mode rather than hiding it.
+	const mouseActive = $derived(status?.mode === 1 || status?.mode === 3 || status?.mode === 14);
 
 	// A strength set from the serial console can land between the presets, so
 	// show the nearest one rather than an empty select.
@@ -28,15 +28,15 @@
 <div class="grid gap-4 autofit-[380px]">
 	<Panel title="Trackpad mouse" class={mouseActive ? '' : 'opacity-60'}>
 		{#snippet info()}
-			<InfoPopover title="Trackpad mouse (lizard + Xbox)">
-				Right-pad cursor in Steam-mode lizard (Steam closed) and in Xbox mode. Sensitivity is a divisor — lower = faster
-				pointer. Glide = how long the cursor coasts after a flick.
+			<InfoPopover title="Trackpad mouse (lizard + Xbox + Joy-Con 2)">
+				Trackpad cursor in Steam-mode lizard (Steam closed), Xbox mode, and Switch 2 Joy-Con 2 optical mouse mode.
+				Sensitivity is a divisor — lower = faster pointer. Glide = how long the cursor coasts after a flick.
 			</InfoPopover>
 		{/snippet}
 
 		{#if !mouseActive}
 			<p class="text-app-muted mb-3 text-xs">
-				Inactive in {status?.modeName ?? 'this mode'} — applies to Xbox and Lizard.
+				Inactive in {status?.modeName ?? 'this mode'} — applies to Xbox, Lizard and Joy-Con 2.
 			</p>
 		{/if}
 

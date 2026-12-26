@@ -21,6 +21,7 @@ export const MODE_NAMES = [
 	'DirectInput (sims)',
 	'SInput (SDL native)',
 	'PS5 console (auth adapter)',
+	'Joy-Con 2',
 ] as const;
 
 /** Loop stages, indexed by the firmware's stage id. */
@@ -120,6 +121,9 @@ export interface Caps {
 	rf: boolean;
 	/** v21+: the legacy relay byte became the Steam Machine emulation toggle. */
 	machine: boolean;
+	/** v23: Switch 2 Joy-Con 2 (mode 14 + field-102 pair trigger). Marker only --
+	 *  no payload bytes were added, the version number itself is the advertisement. */
+	joycon2: boolean;
 }
 
 export interface DeviceStatus {
@@ -206,6 +210,7 @@ export function parseBlob(p: Uint8Array): DeviceStatus {
 		rumble: protocol >= 21 && p.length > 193,
 		rf: p.length > 194 && (p[194] === 0x52 || p[179] === 0x52),
 		machine: protocol >= 21 && p.length > 179,
+		joycon2: protocol >= 23,
 		slots: p.length >= 73,
 		slotStats: p.length >= 179,
 		typeConfig: p.length >= 73 + TYPE_COUNT * 9,
