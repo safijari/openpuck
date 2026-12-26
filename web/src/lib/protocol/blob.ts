@@ -20,6 +20,7 @@ export const MODE_NAMES = [
 	'Original Xbox',
 	'DirectInput (sims)',
 	'SInput (SDL native)',
+	'PS5 console (auth adapter)',
 ] as const;
 
 /** Loop stages, indexed by the firmware's stage id. */
@@ -115,6 +116,10 @@ export interface Caps {
 	slotStats: boolean;
 	/** v10/v17: per-emulated-type button config. */
 	typeConfig: boolean;
+	/** v22: RF channel-recovery transport (blob p[196] = 0x52). Older pucks can't jump channels. */
+	rf: boolean;
+	/** v21+: the legacy relay byte became the Steam Machine emulation toggle. */
+	machine: boolean;
 }
 
 export interface DeviceStatus {
@@ -166,6 +171,8 @@ export interface DeviceStatus {
 	slots: (SlotStatus | null)[];
 	types: TypeConfig[];
 	caps: Caps;
+	/** Emulate a Steam Machine's internal receiver instead of a controller puck. */
+	machine: boolean;
 }
 
 const u16 = (p: Uint8Array, o: number) => p[o] | (p[o + 1] << 8);
@@ -197,6 +204,8 @@ export function parseBlob(p: Uint8Array): DeviceStatus {
 		gyroMap: protocol >= 19 && p.length > 184,
 		padStick: protocol >= 20 && p.length > 192,
 		rumble: protocol >= 21 && p.length > 193,
+		rf: p.length > 194 && (p[194] === 0x52 || p[179] === 0x52),
+		machine: protocol >= 21 && p.length > 179,
 		slots: p.length >= 73,
 		slotStats: p.length >= 179,
 		typeConfig: p.length >= 73 + TYPE_COUNT * 9,
@@ -349,5 +358,7 @@ export function parseBlob(p: Uint8Array): DeviceStatus {
 		slots,
 		types,
 		caps,
+		// 0xEE = on. The byte predates the name: v14/v17 used it for a relay field.
+		machine: p.length > 179 && p[179] === 0xee,
 	};
 }

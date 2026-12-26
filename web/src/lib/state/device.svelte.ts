@@ -14,7 +14,18 @@ import {
 } from '$lib/protocol/backup';
 import { FIELD, padStickField, typeField, TYPE_OFF } from '$lib/protocol/fields';
 import { fwup } from '$lib/state/fwup.svelte';
-import { decodeBindings, encodeBinding, filterSavable, LZ_MAX, LZ_OP, type LizardBinding } from '$lib/protocol/lizard';
+import {
+	decodeBindings,
+	encodeBinding,
+	filterSavable,
+	lzHasRStickVirtual,
+	lzPanelV2,
+	lzRecSize,
+	lzV2Ops,
+	LZ_MAX,
+	LZ_OP,
+	type LizardBinding,
+} from '$lib/protocol/lizard';
 import { logs } from '$lib/state/log.svelte';
 import { trail } from '$lib/state/trail.svelte';
 import { diag } from '$lib/state/diag.svelte';
@@ -71,7 +82,14 @@ class DeviceState {
 		backup: false,
 		flight: false,
 		lizard: false,
+		rf: false,
 	});
+
+	/**
+	 * Called with every fresh status blob, for stores that ride along the poll
+	 * (the RF card refreshes its own 0xAD frames from here). Set by rf.attach().
+	 */
+	onStatus: ((s: DeviceStatus) => void) | null = null;
 
 	constructor() {
 		this.transport = new Transport(
@@ -127,7 +145,7 @@ class DeviceState {
 	}
 
 	get anyBusy() {
-		return this.busy.capture || this.busy.backup || this.busy.flight || this.busy.lizard;
+		return this.busy.capture || this.busy.backup || this.busy.flight || this.busy.lizard || this.busy.rf;
 	}
 
 	init() {
@@ -198,6 +216,7 @@ class DeviceState {
 			this.activeSlot = first >= 0 ? first : 0;
 		}
 		this.status = next;
+		this.onStatus?.(next);
 
 		// Lazy, capability-gated: only after a blob proves the puck speaks v16+.
 		if (!this.lizardLoaded && next.caps.lizard) {
@@ -328,31 +347,49 @@ class DeviceState {
 		}
 	}
 
-	private async readLizard(): Promise<LizardBinding[] | null> {
-		const frame = await this.transport.readLizardFrame();
-		return frame ? decodeBindings(frame.acc, frame.count) : null;
+	/**
+	 * The v2 map transport (protocol >= 20) moves the opcodes and widens records
+	 * to 24 bytes; every lizard op below picks its shape from the last blob's
+	 * protocol byte.
+	 */
+	private get lzV2() {
+		return lzPanelV2(this.status?.protocol ?? 0);
+	}
+
+	private readLizard(): Promise<LizardBinding[] | null> {
+		const recSize = lzRecSize(this.status?.protocol ?? 0);
+		return this.transport
+			.readLizardFrame(recSize)
+			.then((frame) => (frame ? decodeBindings(frame.acc, frame.count, recSize) : null));
 	}
 
 	async loadLizard() {
 		if (!this.lizardCapable) return;
 		await this.lizardExchange(async () => {
-			await this.transport.send([LZ_OP.dump]);
+			await this.transport.send([this.lzV2 ? lzV2Ops(this.status!.protocol).dump : LZ_OP.dump]);
 			const b = await this.readLizard();
 			if (b) {
 				this.lizard = b;
-				logs.info(`lizard map loaded — ${b.length} bindings`);
+				logs.info(`lizard map loaded — ${b.length} bindings${this.lzV2 ? ' · map v2' : ''}`);
 			}
 		});
 	}
 
 	async saveLizard() {
 		if (!this.transport.connected || !this.lizardCapable) return;
+		if (!this.lzV2 && this.lizard.some((b) => lzHasRStickVirtual(b.trig) || lzHasRStickVirtual(b.hold))) {
+			logs.error('save failed: R-stick directions require firmware protocol v20+');
+			return;
+		}
 		const valid = filterSavable($state.snapshot(this.lizard) as LizardBinding[]);
 		const dropped = this.lizard.length - valid.length;
+		const ops = lzV2Ops(this.status!.protocol);
 		await this.lizardExchange(async () => {
 			await this.transport.send([LZ_OP.beginEdit, valid.length & 0xff]);
-			for (let i = 0; i < valid.length; i++) await this.transport.send(encodeBinding(i, valid[i]));
-			await this.transport.send([LZ_OP.commit]);
+			for (let i = 0; i < valid.length; i++) {
+				await this.transport.send(encodeBinding(i, valid[i], this.lzV2, this.lzV2 ? ops.set : LZ_OP.setBinding));
+			}
+			await this.transport.send([this.lzV2 ? ops.save : LZ_OP.commit]);
 			const b = await this.readLizard();
 			if (b) this.lizard = b;
 			const skipped = dropped ? ` (skipped ${dropped} incomplete: no trigger/hold)` : '';
@@ -363,7 +400,7 @@ class DeviceState {
 	async resetLizard() {
 		if (!this.transport.connected || !this.lizardCapable) return;
 		await this.lizardExchange(async () => {
-			await this.transport.send([LZ_OP.reset]);
+			await this.transport.send([this.lzV2 ? lzV2Ops(this.status!.protocol).reset : LZ_OP.reset]);
 			const b = await this.readLizard();
 			if (b) this.lizard = b;
 			logs.ok('lizard map reset to defaults');
@@ -377,6 +414,11 @@ class DeviceState {
 		for (let i = 0; i < 60 && this.inflight; i++) await new Promise((r) => setTimeout(r, 5));
 	}
 
+	/** Public edge of waitIdle, for stores that suspend the poll via busy first. */
+	async waitPollIdle() {
+		await this.waitIdle();
+	}
+
 	private async readBonds(): Promise<Uint8Array | null> {
 		await this.transport.send([BK_OP.dumpBonds]);
 		for (let t = 0; t < 8; t++) {
@@ -384,6 +426,49 @@ class DeviceState {
 			if (bp) return bp;
 		}
 		return null;
+	}
+
+	/**
+	 * This puck's live slot export over 0x09, for the clone card and the pairing
+	 * cross-check. null means the firmware is too old to export -- and so too old
+	 * to import. Manages busy.backup itself: the poll must not nest a
+	 * transferIn into the export.
+	 */
+	async fetchBondSlots(): Promise<(number[] | null)[] | null> {
+		if (!this.transport.connected) return null;
+		this.busy.backup = true;
+		await this.waitIdle();
+		try {
+			const bp = await this.readBonds();
+			if (!bp) return null;
+			const slots: (number[] | null)[] = [];
+			for (let s = 0; s < 4; s++) {
+				slots.push((bp[1] >> s) & 1 ? Array.from(bp.slice(2 + s * 24, 2 + s * 24 + 24)) : null);
+			}
+			return slots;
+		} finally {
+			this.busy.backup = false;
+		}
+	}
+
+	/**
+	 * Write clone bond records into the given free slots, then commit + reboot.
+	 * Each write is acked with the usual status blob, the same discipline as the
+	 * 0x02 field sliders. Throws when the device goes away mid-write.
+	 */
+	async cloneBonds(freeSlots: number[], recs: number[][]) {
+		this.busy.backup = true;
+		await this.waitIdle();
+		try {
+			for (let i = 0; i < recs.length; i++) {
+				await this.transport.send([BK_OP.writeBond, freeSlots[i], 1, ...recs[i]]);
+				await this.transport.readBlob();
+			}
+			// 0xFF keeps the current mode; the reboot regenerates session addresses from the new bonds.
+			await this.transport.send([BK_OP.commitReboot, MODE_UNCHANGED]);
+		} finally {
+			this.busy.backup = false;
+		}
 	}
 
 	async exportBackup() {
@@ -474,6 +559,7 @@ class DeviceState {
 			// rather than replaying a default over the target's real value.
 			if (Array.isArray(c.chordD)) for (let i = 0; i < 4; i++) await sf(FIELD.chordDpad[i], c.chordD[i]);
 			if (c.swGyroLegacy !== undefined) await sf(FIELD.swGyroMap, c.swGyroLegacy ? 1 : 0);
+			if (c.emulateSteamMachine !== undefined) await sf(FIELD.machine, c.emulateSteamMachine === 0xee ? 1 : 0);
 
 			const typeN = Array.isArray(c.types) ? Math.min(c.types.length, 4) : 0;
 			for (let et = 0; et < typeN; et++) {
@@ -495,15 +581,16 @@ class DeviceState {
 				stage = 'Restoring button map';
 				tick();
 				const map = c.lizardMap.slice(0, LZ_MAX);
+				const ops = lzV2Ops(this.status?.protocol ?? 0);
 				await this.transport.send([LZ_OP.beginEdit, map.length & 0xff]);
 				for (let i = 0; i < map.length; i++) {
-					await this.transport.send(encodeBinding(i, map[i]));
+					await this.transport.send(encodeBinding(i, map[i], this.lzV2, this.lzV2 ? ops.set : LZ_OP.setBinding));
 					step++;
 					tick();
 				}
-				await this.transport.send([LZ_OP.commit]);
+				await this.transport.send([this.lzV2 ? ops.save : LZ_OP.commit]);
 				// Drain the 0xAA echo so the pipe is clean for the bond writes.
-				await this.transport.readLizardFrame();
+				await this.readLizard();
 				logs.ok(`lizard map restored — ${map.length} bindings`);
 			}
 

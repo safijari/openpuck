@@ -153,6 +153,7 @@ export function etypeForMode(m: number): number {
 			return 2;
 		case 5:
 		case 7:
+		case 13:
 			return 3;
 		default:
 			return -1;

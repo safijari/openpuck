@@ -6,13 +6,15 @@ import ActivityIcon from '@lucide/svelte/icons/activity';
 import Gamepad2Icon from '@lucide/svelte/icons/gamepad-2';
 import GaugeIcon from '@lucide/svelte/icons/gauge';
 import HardDriveDownloadIcon from '@lucide/svelte/icons/hard-drive-download';
+import KeyRoundIcon from '@lucide/svelte/icons/key-round';
 import KeyboardIcon from '@lucide/svelte/icons/keyboard';
 import RadioIcon from '@lucide/svelte/icons/radio';
 import VibrateIcon from '@lucide/svelte/icons/vibrate';
 import WaypointsIcon from '@lucide/svelte/icons/waypoints';
 import type { Component } from 'svelte';
 
-export type SectionId = 'overview' | 'modes' | 'mapping' | 'feel' | 'desktop' | 'firmware' | 'diagnostics' | 'sniffer';
+export type SectionId =
+	'overview' | 'modes' | 'mapping' | 'feel' | 'desktop' | 'firmware' | 'diagnostics' | 'pairing' | 'sniffer';
 
 export interface SectionDef {
 	id: SectionId;
@@ -38,6 +40,10 @@ export const SECTIONS: SectionDef[] = [
 	{ id: 'desktop', label: 'Desktop', icon: KeyboardIcon },
 	{ id: 'firmware', label: 'Firmware', icon: HardDriveDownloadIcon, beta: true },
 	{ id: 'diagnostics', label: 'Diagnostics', icon: ActivityIcon },
+	// Pairing drives Valve pucks, OpenPucks and USB/wireless controllers over
+	// WebHID, so it works with nothing attached -- like the sniffer it stays out
+	// of the needs-a-puck gate.
+	{ id: 'pairing', label: 'Pairing', icon: KeyRoundIcon },
 	// The sniffer is a separate board, not the puck, so it keeps its own
 	// connection. It stays in the nav either way: you may want to watch RF
 	// traffic while configuring a puck in another section.
@@ -57,6 +63,7 @@ const SECTION_IDS = new Set<string>([
 	'desktop',
 	'firmware',
 	'diagnostics',
+	'pairing',
 	'sniffer',
 ]);
 

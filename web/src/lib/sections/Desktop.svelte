@@ -215,7 +215,7 @@
 										<select
 											class="select w-full text-sm"
 											value={b.trig}
-											onchange={(e) => (b.trig = +e.currentTarget.value >>> 0)}
+											onchange={(e) => (b.trig = +e.currentTarget.value)}
 										>
 											{#each TRIG_OPTS as [v, l] (v)}
 												<option value={v}>{l}</option>
@@ -227,7 +227,7 @@
 										<select
 											class="select w-full text-sm"
 											value={b.hold}
-											onchange={(e) => (b.hold = +e.currentTarget.value >>> 0)}
+											onchange={(e) => (b.hold = +e.currentTarget.value)}
 										>
 											{#each HOLD_OPTS as [v, l] (v)}
 												<option value={v}>{l}</option>
@@ -249,20 +249,19 @@
 								</div>
 
 								{#if b.outType === LZO.KBD}
-									<div>
-										{@render field('Key')}
-										<select
-											class="select w-full text-sm"
-											value={b.od[1] ?? 0}
-											onchange={(e) => {
-												b.od[1] = +e.currentTarget.value;
-												for (let k = 2; k < 7; k++) b.od[k] = 0;
-											}}
-										>
-											{#each LZ_KEYS as [v, l] (v)}
-												<option value={v}>{l}</option>
-											{/each}
-										</select>
+									{@render field('Keys')}
+									<div class="grid gap-2 autofit-[150px] sm:grid-cols-3">
+										{#each [1, 2, 3, 4, 5, 6] as k (k)}
+											<select
+												class="select w-full text-sm"
+												value={b.od[k] ?? 0}
+												onchange={(e) => (b.od[k] = +e.currentTarget.value)}
+											>
+												{#each LZ_KEYS as [v, l] (v)}
+													<option value={v}>{l}</option>
+												{/each}
+											</select>
+										{/each}
 									</div>
 								{:else if b.outType === LZO.MBTN}
 									<div>

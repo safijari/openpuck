@@ -14,6 +14,8 @@
 	import { ui, type SectionId } from '$lib/state/ui.svelte';
 	import type { Component } from 'svelte';
 	import { device, supported } from '$lib/state/device.svelte';
+	import { pair } from '$lib/state/pair.svelte';
+	import { rf } from '$lib/state/rf.svelte';
 	import { logs } from '$lib/state/log.svelte';
 	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
 
@@ -33,6 +35,7 @@
 	const LAZY: Record<string, () => Promise<{ default: Component }>> = {
 		firmware: () => import('$lib/sections/Firmware.svelte'),
 		diagnostics: () => import('$lib/sections/Diagnostics.svelte'),
+		pairing: () => import('$lib/sections/Pairing.svelte'),
 		sniffer: () => import('$lib/sections/Sniffer.svelte'),
 	};
 
@@ -52,6 +55,12 @@
 		logs.ok('loaded v17 fixture (no device attached)');
 	} else if (supported) {
 		device.init();
+		// The RF card refreshes its own 0xAD frames off the status-blob poll.
+		rf.attach();
+		// WebHID devices re-attach from browser memory on load and on hot-plug;
+		// the clone stash survives reloads between the read and write steps.
+		pair.init();
+		pair.loadCloneRecs();
 	}
 	ui.listenToHash();
 </script>

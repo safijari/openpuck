@@ -35,6 +35,8 @@ export interface BackupConfig {
 	types: BackupTypeCfg[];
 	chordD?: number[];
 	swGyroLegacy?: number;
+	/** Raw 0xEE/0 byte from the blob; 0xEE means Steam Machine emulation on. */
+	emulateSteamMachine?: number;
 	lizardMap?: LizardBinding[];
 }
 
@@ -98,6 +100,7 @@ export function buildBackup(p: Uint8Array, bp: Uint8Array, lizardMap: LizardBind
 	};
 	if (p[0] >= 18 && p.length > 183) config.chordD = [p[180], p[181], p[182], p[183]];
 	if (p[0] >= 19 && p.length > 184) config.swGyroLegacy = p[184];
+	if (p[0] >= 21 && p.length > 179) config.emulateSteamMachine = p[179];
 
 	// Version 2 carries the lizard map. The caller passes null when the map has
 	// not finished its lazy load; snapshotting an empty one would clear the
@@ -106,8 +109,9 @@ export function buildBackup(p: Uint8Array, bp: Uint8Array, lizardMap: LizardBind
 		config.lizardMap = lizardMap.map((b) => ({
 			outType: b.outType,
 			od: b.od.slice(),
-			trig: b.trig >>> 0,
-			hold: b.hold >>> 0,
+			// No `>>> 0`: v2 masks run past 2^32 and JSON keeps them as Numbers.
+			trig: Number(b.trig) || 0,
+			hold: Number(b.hold) || 0,
 		}));
 	}
 
@@ -142,7 +146,11 @@ export function bondRecord(b: BackupBond | undefined): { used: number; rec: numb
 export function restoreSteps(c: BackupConfig, lizardCapable: boolean): number {
 	const typeN = Array.isArray(c.types) ? Math.min(c.types.length, 4) : 0;
 	const lizardN = Array.isArray(c.lizardMap) && lizardCapable ? Math.min(c.lizardMap.length, LZ_MAX) : 0;
-	const baseN = 6 + (Array.isArray(c.chordD) ? 4 : 0) + (c.swGyroLegacy !== undefined ? 1 : 0);
+	const baseN =
+		6 +
+		(Array.isArray(c.chordD) ? 4 : 0) +
+		(c.swGyroLegacy !== undefined ? 1 : 0) +
+		(c.emulateSteamMachine !== undefined ? 1 : 0);
 	const padStickN = Array.isArray(c.types)
 		? c.types.slice(0, typeN).filter((t) => Array.isArray(t.padStick)).length * 2
 		: 0;

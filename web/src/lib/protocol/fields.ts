@@ -15,6 +15,16 @@ export const FIELD = {
 	/** Switch Pro gyro mapping: 0 corrected, 1 legacy (protocol >= 19) */
 	swGyroMap: 38,
 	rumbleStyle: 39,
+	/** Emulate a Steam Machine's internal receiver instead of a puck. */
+	machine: 29,
+	/** RF recovery controls (protocol >= 22); none of these persist, they run a job. */
+	rf: {
+		status: 97,
+		survey: 98,
+		hop: 99,
+		bootChannel: 100,
+		builder: 101,
+	},
 } as const;
 
 /** Per-emulated-type config block: 9 fields each, starting at 40. */
@@ -40,7 +50,8 @@ export const padStickField = (et: number, pad: 0 | 1) => PAD_STICK_FIELD0 + et *
 
 /** Bare opcodes (no field byte). */
 export const OP = {
-	setMode: 0x00,
+	/** Switch USB mode; the puck reboots into `m` after a best-effort blob. */
+	setMode: 0x03,
 	status: 0x01,
 	setField: 0x02,
 	capture: 0x06,

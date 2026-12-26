@@ -330,11 +330,12 @@ export class Transport {
 	}
 
 	/**
-	 * Read a [0xAA][count][count*16] lizard frame, accumulating packets until
-	 * it is complete. Unlike readFrame this cannot use a single generous read:
-	 * a full 32-binding map is 514 bytes, well over one transfer.
+	 * Read a [0xAA][count][count*recSize] lizard frame, accumulating packets
+	 * until it is complete. Unlike readFrame this cannot use a single generous
+	 * read: a full 32-binding map is 514-770 bytes, well over one transfer.
+	 * recSize is 16 on legacy (< protocol 20) firmware, 24 on the v2 map.
 	 */
-	async readLizardFrame(): Promise<{ acc: Uint8Array; count: number } | null> {
+	async readLizardFrame(recSize = 16): Promise<{ acc: Uint8Array; count: number } | null> {
 		if (!this.dev) return null;
 		let acc = new Uint8Array(0);
 		for (let guard = 0; guard < 64; guard++) {
@@ -350,7 +351,7 @@ export class Transport {
 			if (i > 0) acc = acc.slice(i);
 			if (acc.length < 2) continue;
 			const count = acc[1];
-			if (acc.length >= 2 + count * 16) return { acc, count };
+			if (acc.length >= 2 + count * recSize) return { acc, count };
 		}
 		return null;
 	}

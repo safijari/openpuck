@@ -1,13 +1,22 @@
 <script lang="ts">
+	import BombIcon from '@lucide/svelte/icons/bomb';
+	import CableIcon from '@lucide/svelte/icons/cable';
 	import CheckIcon from '@lucide/svelte/icons/check';
-	import MenuIcon from '@lucide/svelte/icons/menu';
+	import CircleDotIcon from '@lucide/svelte/icons/circle-dot';
 	import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
+	import EraserIcon from '@lucide/svelte/icons/eraser';
+	import HardDriveDownloadIcon from '@lucide/svelte/icons/hard-drive-download';
+	import MenuIcon from '@lucide/svelte/icons/menu';
 	import MoonIcon from '@lucide/svelte/icons/moon';
 	import PanelsTopLeftIcon from '@lucide/svelte/icons/panels-top-left';
 	import PlugZapIcon from '@lucide/svelte/icons/plug-zap';
+	import RouteIcon from '@lucide/svelte/icons/route';
+	import ScrollTextIcon from '@lucide/svelte/icons/scroll-text';
 	import SunIcon from '@lucide/svelte/icons/sun';
+	import TerminalIcon from '@lucide/svelte/icons/terminal';
 	import UsbIcon from '@lucide/svelte/icons/usb';
 	import { Menu, Portal } from '@skeletonlabs/skeleton-svelte';
+	import type { Component } from 'svelte';
 	import { device } from '$lib/state/device.svelte';
 	import { DONGLE_SECTIONS, SECTIONS, ui } from '$lib/state/ui.svelte';
 	import { panels, type PanelId } from '$lib/state/panels.svelte';
@@ -34,6 +43,7 @@
 	const DEVICE_ACTIONS: (Omit<ConfirmSpec, 'onConfirm'> & {
 		id: string;
 		label: string;
+		icon: Component;
 		debugOnly?: boolean;
 		puckOnly?: boolean;
 		run: () => Promise<void>;
@@ -41,6 +51,7 @@
 		{
 			id: 'debugCdc',
 			label: 'Debug CDC',
+			icon: TerminalIcon,
 			title: 'Reboot with the CDC serial console?',
 			body: [
 				'The puck reboots and comes back with a serial port (115200 baud) instead of WebUSB — this panel will disconnect and NOT reconnect until the next reboot.',
@@ -55,6 +66,7 @@
 		{
 			id: 'dfuSerial',
 			label: 'Serial DFU',
+			icon: CableIcon,
 			title: 'Reboot into serial DFU?',
 			body: ['The puck will disconnect immediately. Flash with adafruit-nrfutil, then replug.'],
 			confirmLabel: 'Reboot',
@@ -66,6 +78,7 @@
 		{
 			id: 'dfuUf2',
 			label: 'UF2 DFU',
+			icon: HardDriveDownloadIcon,
 			title: 'Reboot into the UF2 bootloader?',
 			body: ['The puck will disconnect and mount as a USB drive. Drag the .uf2 file onto it to flash.'],
 			confirmLabel: 'Reboot',
@@ -77,6 +90,7 @@
 		{
 			id: 'factoryErase',
 			label: 'Factory erase',
+			icon: EraserIcon,
 			puckOnly: true,
 			danger: true,
 			title: 'Factory erase?',
@@ -97,6 +111,7 @@
 		{
 			id: 'wipeBoard',
 			label: 'Wipe board',
+			icon: BombIcon,
 			danger: true,
 			debugOnly: true,
 			title: 'Wipe the entire board?',
@@ -122,11 +137,24 @@
 			logs.warn('not connected');
 			return;
 		}
-		const { id, label, debugOnly, puckOnly, run, ...spec } = a;
+		const { id, label, icon, debugOnly, puckOnly, run, ...spec } = a;
 		confirming = { ...spec, onConfirm: () => void run() };
 	}
 
 	const PANEL_LABELS: Record<PanelId, string> = { logs: 'Logs', capture: 'Capture', trail: 'Loop trail' };
+
+	const PANEL_TOGGLES: { id: PanelId; label: string; icon: Component }[] = [
+		{ id: 'logs', label: 'Logs', icon: ScrollTextIcon },
+		{ id: 'capture', label: 'Capture', icon: CircleDotIcon },
+		{ id: 'trail', label: 'Loop trail', icon: RouteIcon },
+	];
+
+	// The header carries its own scrollbar, so wide-enough screens can lay the
+	// panel toggles and device actions out as one-click buttons; below xl those
+	// collapse into the dropdowns again.
+	const shownActions = $derived(
+		DEVICE_ACTIONS.filter((a) => (!a.debugOnly || ui.debug) && !(a.puckOnly && device.isDongle)),
+	);
 </script>
 
 <header
@@ -190,8 +218,23 @@
 
 	<div class="flex-1"></div>
 
+	<div class="hidden items-center gap-1.5 xl:flex" role="group" aria-label="Panels">
+		{#each PANEL_TOGGLES as t (t.id)}
+			{@const Icon = t.icon}
+			<button
+				type="button"
+				onclick={() => panels.toggle(t.id)}
+				class="btn text-sm {panels.panels[t.id].open ? 'preset-filled-primary-500' : 'preset-tonal-surface'}"
+				aria-pressed={panels.panels[t.id].open}
+				title={t.label}
+			>
+				<Icon size={15} />
+				<span class="hidden 2xl:inline">{t.label}</span>
+			</button>
+		{/each}
+	</div>
 	<Menu>
-		<Menu.Trigger class="btn preset-tonal-surface flex items-center gap-1.5 text-sm">
+		<Menu.Trigger class="btn preset-tonal-surface flex items-center gap-1.5 text-sm xl:hidden" aria-label="Panels">
 			<PanelsTopLeftIcon size={15} />
 			<span class="hidden lg:inline">Panels</span>
 			<ChevronDownIcon size={13} />
@@ -238,8 +281,27 @@
 		Beta {ui.beta ? 'on' : ''}
 	</button>
 
+	<div class="hidden items-center gap-1.5 xl:flex" role="group" aria-label="Device actions">
+		{#each shownActions as a (a.id)}
+			{@const Icon = a.icon}
+			<button
+				type="button"
+				onclick={() => pick(a)}
+				disabled={!device.connected}
+				class="btn text-sm {a.danger ? 'text-error-700-300 preset-tonal-error' : 'preset-tonal-surface'}"
+				title={a.label}
+				aria-label={a.label}
+			>
+				<Icon size={15} />
+				<span class="hidden 2xl:inline">{a.label}</span>
+			</button>
+		{/each}
+	</div>
 	<Menu>
-		<Menu.Trigger class="btn preset-tonal-surface flex items-center gap-1.5 text-sm">
+		<Menu.Trigger
+			class="btn preset-tonal-surface flex items-center gap-1.5 text-sm xl:hidden"
+			aria-label="Device actions"
+		>
 			<UsbIcon size={15} />
 			<span class="hidden lg:inline">Device</span>
 			<ChevronDownIcon size={13} />

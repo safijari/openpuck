@@ -77,6 +77,16 @@ export const MODES: ModeDef[] = [
 			'and battery from it natively, with rumble back from the host.',
 		tags: ['gyro', 'trackpad', 'rumble'],
 	},
+	{
+		id: 13,
+		name: 'PS5 console (auth adapter)',
+		summary: 'Real PS5 console, via a P5General-class auth adapter.',
+		detail:
+			'The console only accepts a signed session, so the puck signs through a P5General-class auth adapter ' +
+			'on a host port. Like the game/clean modes this drops WebUSB, so the panel disconnects while the mode is ' +
+			'active; back4 + A chords back to Steam mode.',
+		tags: ['console'],
+	},
 ];
 
 /** Modes with no WebUSB interface -- reachable only by a back4 chord. */

@@ -6,9 +6,31 @@
 	import { FIELD, OP } from '$lib/protocol/fields';
 	import Panel from '$lib/components/Panel.svelte';
 	import Toggle from '$lib/components/Toggle.svelte';
+	import ConfirmDialog, { type ConfirmSpec } from '$lib/components/ConfirmDialog.svelte';
 	import InfoPopover from '$lib/components/InfoPopover.svelte';
 
 	const status = $derived(device.status);
+	let confirming = $state<ConfirmSpec | null>(null);
+
+	// These drop WebUSB entirely, so switching to one cuts the panel off with no
+	// way back but a back4+A chord. That is worth a confirmation the other modes
+	// don't get.
+	const CLEAN_MODES = new Set([7, 8, 9, 13]);
+	function switchMode(id: number) {
+		if (!CLEAN_MODES.has(id)) {
+			void device.sendRaw([OP.setMode, id]);
+			return;
+		}
+		confirming = {
+			title: `Switch to ${MODE_NAMES[id]}?`,
+			body: [
+				'The game/clean PlayStation modes (and PS3 / PS5 console) drop WebUSB + host-wake, so THIS PANEL WILL DISCONNECT and cannot reach the device while it is in this mode.',
+				'To get back, chord on the controller: hold all four back paddles (L4+R4+L5+R5) + A to return to Steam mode.',
+			],
+			confirmLabel: 'Switch and lose the panel',
+			onConfirm: () => void device.sendRaw([OP.setMode, id]),
+		};
+	}
 
 	const TAG_CLASS: Record<string, string> = {
 		default: 'bg-primary-500/15 text-primary-700-300',
@@ -40,7 +62,7 @@
 				{@const active = status?.mode === m.id}
 				<button
 					type="button"
-					onclick={() => device.sendRaw([OP.setMode, m.id])}
+					onclick={() => switchMode(m.id)}
 					class="rounded-container flex flex-col border p-3 text-left transition-colors
 						{active
 						? 'border-success-500 bg-success-500/10 ring-success-500/30 ring-1'
@@ -146,3 +168,5 @@
 		</table>
 	</Panel>
 </div>
+
+<ConfirmDialog spec={confirming} onCancel={() => (confirming = null)} />
