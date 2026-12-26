@@ -22,7 +22,9 @@
   .card{background:var(--card);border:1px solid #272d3d;border-radius:12px;padding:16px 18px;margin:0 0 16px}
   /* ReversePuck dongle: hide every puck-only Controller card, keep just the paired-pucks card (this leaves
      the debugonly/lizard inline visibility rules untouched, so switching back to a puck restores them). */
-  body.dongle #tabMain > .cards > .card:not(#pairedCard){display:none !important}
+  body.dongle #panel > .cards > .card:not(#pairedCard){display:none !important}
+  .cloneSub{font-size:13px;color:var(--fg);margin:16px 0 6px;padding-top:12px;border-top:1px solid #272d3d}
+  #cloneHome .cloneSub{display:none}
   .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:0 0 14px}
   .row{display:flex;align-items:center;gap:14px;margin:12px 0;flex-wrap:wrap}
   .row label{flex:0 0 150px;color:var(--fg)}
@@ -40,6 +42,7 @@
   button:disabled{opacity:.4;cursor:default}
   .pill{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600}
   .pill.up{background:#143626;color:var(--acc)} .pill.dn{background:#3a1822;color:var(--bad)}
+  .pill.mut{background:#1a2030;color:var(--mut)} .pill.free{background:#14263a;color:var(--acc2)}
   /* update-available notice (topbar): :not(.hide) so this ID rule can't out-rank .hide (see #updModal) */
   #updAvail:not(.hide){background:#14263a;color:var(--acc2);cursor:pointer;border:1px solid #2b4a6d}
   #updAvail:hover{text-decoration:underline}
@@ -72,11 +75,41 @@
   @media(prefers-reduced-motion:reduce){.slot-tab .dot.up{animation:none}}
   .per-slot-grid{margin-bottom:12px}
 
-  /* ---- top-level tabs (Controller / Firmware update) ---- */
+  /* ---- top-level tabs (Controller / Pairing / Firmware update; hash-addressed) ---- */
   #mainTabs{margin:0 0 16px}
   #mainTabs .slot-tab{font-size:13px;padding:7px 18px}
   #mainTabs .slot-tab.beta-gated{background:#31270e;border-color:#8a6b1e;color:#ffd875}
   #mainTabs .slot-tab.beta-gated:hover{border-color:var(--warn);color:#ffe7a0}
+
+  /* ---- pairing tab ---- */
+  .pair-intro{margin:0 0 4px}
+  .pair-help{margin:10px 0 0}
+  .pair-help>summary{cursor:pointer;color:var(--acc2);font-size:12px;list-style:none;padding:2px 0}
+  .pair-help>summary::-webkit-details-marker{display:none}
+  .pair-help>summary::before{content:"\25B8 ";display:inline-block;transition:transform .1s}
+  .pair-help[open]>summary::before{content:"\25BE "}
+  .pair-help .body{white-space:pre-wrap;word-break:break-word;color:var(--fg);font-size:12.5px;
+    background:#151925;border:1px solid #232a3a;border-radius:8px;padding:9px 11px;margin-top:4px}
+  .pair-help .body code{background:#0f131c;border-radius:4px;padding:1px 4px;font-size:12px}
+  .pair-sec{border-top:1px solid #272d3d;margin-top:16px;padding-top:2px}
+  .pair-sechead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0 8px}
+  .pair-sechead h3{font-size:13px;color:var(--fg);margin:0}
+  .pair-sechead .note{margin:0;flex:1;min-width:220px}
+  .pair-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin:8px 0}
+  .pair-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+  .pair-field label{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+  .pair-field select,.pair-field input{width:100%;min-width:0;flex:0 0 auto}
+  .pair-actions{display:flex;gap:8px;align-items:center}
+  #pairStatus{min-height:34px;display:flex;align-items:center;margin:12px 0 0;padding:6px 11px;
+    background:#0e1017;border:1px solid #232a3a;border-radius:8px;color:var(--fg);font-size:12.5px}
+  .pair-row{display:flex;align-items:center;gap:10px;padding:7px 10px;margin:6px 0;
+    border:1px solid #232a3a;border-radius:9px;background:#151925}
+  .pair-row.sub{margin-left:20px;background:#12151f}
+  .pair-row .grow{flex:1;min-width:0}
+  .pair-row .ttl{font-weight:600}
+  .pair-row button{padding:6px 11px;font-size:12px;flex:0 0 auto}
+  .pair-row .note{margin:2px 0 0}
+  .pair-key{font-family:ui-monospace,Menlo,monospace;color:var(--mut);font-size:11.5px}
 
   /* ---- firmware update tab ---- */
   .dropzone{border:2px dashed #36405a;border-radius:12px;padding:26px 18px;text-align:center;cursor:pointer;
@@ -140,13 +173,69 @@
 <div class="wrap">
   <p class="sub">First connect uses the Chrome/Edge device picker; reconnects are automatic. If the picker is empty, quit any app holding the device or replug.</p>
 
-  <div id="panel" class="hide">
-    <div class="slot-tabs" id="mainTabs">
-      <span class="slot-tab active" data-tab="tabMain">Controller</span>
-      <span class="slot-tab" data-tab="tabUpdate">Firmware update</span>
+  <!-- Top-level tabs live OUTSIDE #panel on purpose: Pairing must also be reachable with NO OpenPuck
+       connected (official-puck-only setups), and the firmware tab is useful before connecting too. -->
+  <div class="slot-tabs" id="mainTabs">
+    <span class="slot-tab active" data-tab="tabMain">Controller</span>
+    <span class="slot-tab" data-tab="tabPair">Pairing</span>
+    <span class="slot-tab" data-tab="tabUpdate">Firmware update</span>
+  </div>
+
+  <!-- Pairing & controller management: WebHID against the puck's own vendor feature channel (Valve puck,
+       OpenPuck and Steam Machine receiver all answer the same commands), a USB-attached controller, or a
+       controller reached wirelessly through a puck's feature-1 relay. Its own tab, and the pane sits
+       outside #panel: it must work with NO OpenPuck connected, and WebUSB cannot claim the HID
+       interfaces, so it coexists with the WebUSB session. -->
+  <div id="tabPair" class="hide">
+  <div class="card wide pair" id="pairCard">
+    <h2>Pairing &amp; controller management</h2>
+    <p class="note pair-intro">Pair a Steam Controller to a <strong>Valve puck</strong>, an <strong>OpenPuck</strong>, or both — then name, reorder or forget the pairings from the same screen. No Steam software required: this drives the same pairing commands Steam uses, over WebHID. Devices added before a reload re-attach on their own.</p>
+    <details class="pair-help">
+      <summary>What this page can drive</summary>
+      <div class="body">The puck must be in <strong>Steam mode</strong> (back-4 + A gets you there). A controller already connected wirelessly can be managed <em>through</em> the puck it sits on — official puck or OpenPuck — or plug it in over USB instead. The command channel (feature reports on the vendor 0xFF00 collection) is byte-identical across Valve puck, OpenPuck and Steam Machine receiver. ReversePuck dongles are managed in their <em>Paired pucks</em> card, not here.</div>
+    </details>
+    <div class="pair-sec">
+      <div class="pair-sechead">
+        <h3>Pucks</h3>
+        <button id="pairAddPuck" class="primary">Add puck…</button>
+        <button id="pairRefresh" title="Re-read every added puck and controller, including the wireless ones">Refresh all</button>
+        <span class="note">The browser dialog lists every plugged-in puck; Valve puck, OpenPuck and Steam Machine receiver look identical, so with two pucks plugged in, pick the right one (the log tells you if you grabbed the one the panel is already talking to over WebUSB).</span>
+      </div>
+      <div id="pairPuckList"><p class="note">No pucks added yet.</p></div>
+    </div>
+    <div class="pair-sec">
+      <div class="pair-sechead">
+        <h3>Controllers</h3>
+        <button id="pairAddCtrl">Add USB controller…</button>
+        <span class="note">Plug the controller in over USB to add it here. Controllers already connected to an added puck appear automatically as <strong>wireless</strong> sources, managed through the puck's relay.</span>
+      </div>
+      <div id="pairCtrlList"><p class="note">No controllers added yet.</p></div>
     </div>
 
-    <div id="tabMain">
+    <div class="pair-sec">
+      <div class="pair-sechead"><h3>Pair a controller</h3></div>
+      <div class="pair-form">
+        <div class="pair-field"><label for="pairPuck">Puck</label><select id="pairPuck"></select></div>
+        <div class="pair-field"><label for="pairSlot">Puck slot</label><select id="pairSlot"></select></div>
+        <div class="pair-field"><label for="pairCtrl">Controller</label><select id="pairCtrl"></select></div>
+        <div class="pair-field"><label for="pairCtrlSlot">Controller slot</label><select id="pairCtrlSlot"></select></div>
+      </div>
+      <div class="pair-actions"><button id="pairGo" class="primary" disabled>Pair</button></div>
+      <p id="pairStatus">—</p>
+    </div>
+
+    <details class="pair-help">
+      <summary>Names, slots &amp; gotchas</summary>
+      <div class="body">New pairings get a random key and are named after each device's serial; the Rename buttons on any slot re-name them afterwards. Names are stored in the bond records' 16-byte "serial" field — the same convention <code>scpair.py</code> uses — so they show up in every tool, but they are <em>not</em> the device's real serial. Unpairing clears <strong>one side only</strong>; unpair on both sides to forget a pairing completely. After pairing to a <em>second</em> puck, power-cycle the controller and hold <strong>RB</strong> (slot 1) or <strong>LB</strong> (slot 2) with A + Steam to choose which puck it joins — the controller's two bond slots are what "Move to slot …" reorders. <b>macOS:</b> like the clone card, Chrome needs <em>System Settings → Privacy &amp; Security → Input Monitoring</em> (the puck's interfaces include a keyboard; the page only ever uses the vendor channel).</div>
+    </details>
+  </div>
+  </div><!-- #tabPair -->
+
+  <div id="tabMain">
+  <!-- holds the clone section while no OpenPuck is connected (the Backup & clone card is hidden then) -->
+  <div class="card" id="cloneHome"><h2>Clone pairings from an official puck</h2></div>
+
+  <div id="panel" class="hide">
     <div class="cards">
     <div class="card wide" id="pairedCard" style="display:none">
       <h2>Paired pucks</h2>
@@ -181,6 +270,7 @@
         <button data-mode="10" class="modebtn">Original Xbox</button>
         <button data-mode="11" class="modebtn">DirectInput (sims)</button>
         <button data-mode="12" class="modebtn">SInput (SDL native)</button>
+        <button data-mode="13" class="modebtn">PS5 console (auth adapter)</button>
       </div>
       <p class="note">Switching reboots the copycat and re-enumerates USB (~2 s). WebUSB works in every mode, including Steam/Lizard with Steam running (Chrome claims the vendor interface; Steam keeps the HID slots). Switch HORIPAD + WebUSB is PC-only. Original Xbox emulates one Microsoft Controller S and uses the Xbox mapping tab; LB/RB become White/Black. It's for a real Original Xbox console — a PC needs a driver for the original Xbox controller to see it as a gamepad.</p>
       <p class="note"><b>DirectInput</b> is for flight/space sims: every analog input is live at once, split over two joysticks (#1 sticks + triggers + 26 buttons, #2 trackpads + gyro). Trackpad axes hold their last position and re-centre on a pad click. <b>SInput</b> is the open SDL-native protocol — SDL3 / Steam Input read sticks, both analog triggers, gyro, both trackpads and battery from it natively, with rumble back from the host.</p>
@@ -258,10 +348,39 @@
       <div class="row" style="margin:10px 0 0"><button id="ctlrOff">Turn off controller</button>
         <span class="note" style="flex:1">Fires the controller power-off (0x9F "off!", x3) — the same path Steam's "turn off controller" and host-suspend use. Watch the link status to see it disconnect.</span>
       </div>
+      <div class="row" style="margin:10px 0 0"><button id="isMachineInternal">off</button>
+        <span class="note" style="flex:1"><strong>Emulate Steam Machine.</strong> If this setting is enabled, OpenPuck will emulate a Steam Machine's internal receiver instead of a Steam Controller Puck.</span>
+      </div>
       <div class="row debugonly" style="margin:10px 0 0;border-top:1px solid #272d3d;padding-top:14px"><button id="stabBtn">Test stability</button>
         <span class="v" id="stabStatus" style="flex:0 0 auto;min-width:120px">—</span>
-        <span class="note" style="flex:1">Buzzes the controllers every 10 s (keeps them awake) and times how long the puck stays up. On a reset it records the uptime and shows it by <em>Last reset</em>; it auto-resumes after the puck reconnects. The count is kept in this tab (a page refresh clears it).</span>
+        <span class="note" style="flex:1">Buzzes the controllers every 10 s and times how long the puck stays up. On a reset it records the uptime and shows it by <em>Last reset</em>; it auto-resumes after the puck reconnects. The count is kept in this tab (a page refresh clears it).</span>
       </div>
+    </div>
+
+    <div class="card wide hide" id="rfRecoveryCard">
+      <h2>RF recovery &amp; channel journal</h2>
+      <div class="statgrid">
+        <div class="stat"><div class="k">Active channel</div><div class="v" id="rfActiveCh">—</div></div>
+        <div class="stat"><div class="k">Recovery target</div><div class="v" id="rfTargetCh">—</div></div>
+        <div class="stat"><div class="k">Startup channel</div><div class="v" id="rfStartupCh">—</div></div>
+        <div class="stat"><div class="k">Ambient survey</div><div class="v" id="rfSurveyState">—</div></div>
+        <div class="stat"><div class="k">Journal sequence</div><div class="v" id="rfJournalSeq">—</div></div>
+        <div class="stat"><div class="k">Journal writes this boot</div><div class="v" id="rfJournalWrites">—</div></div>
+        <div class="stat"><div class="k">Handoff status</div><div class="v" id="rfHandoffStatus" style="font-size:14px">Idle</div></div>
+        <div class="stat"><div class="k">Journal builder</div><div class="v" id="rfBuilderStatus" style="font-size:14px">Idle</div></div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button id="rfSurvey">Survey Ambient RF</button>
+        <button id="rfBuilder" style="margin-left:8px">Build RF Journal</button>
+      </div>
+      <p class="note" style="margin-top:10px"><strong>Survey Ambient RF</strong> samples background RF interference across all 14 recovery channels and updates the Ambient measurements shown below.<br><strong>Build RF Journal</strong> will initiate a comprehensive 14-channel scan to build the RF Journal ahead of time and save the winning channel as Startup.<br><strong>Hop</strong> uses the same neutral-gated coordinated channel migration as automatic RF recovery.<br><strong>Startup</strong> manually saves that channel as the starting channel for subsequent boots, but automatic RF learning may replace it later.</p>
+      <div style="overflow-x:auto;margin-top:12px">
+        <table style="width:100%;border-collapse:collapse;font-size:0.88em">
+          <thead><tr style="text-align:left"><th>Channel</th><th>MHz</th><th>Journal</th><th>Worst</th><th>Mean</th><th>Confidence</th><th>Trials</th><th>Penalty</th><th>Ambient</th><th>Recent</th><th>Actions</th></tr></thead>
+          <tbody id="rfJournalBody"></tbody>
+        </table>
+      </div>
+      <div id="rfAmbientBars" style="display:flex;gap:4px;align-items:flex-end;height:76px;margin-top:12px;padding:8px;background:#151821;border:1px solid #272d3d;border-radius:6px"></div>
     </div>
 
     <div class="card" id="mouseCard">
@@ -316,7 +435,7 @@
       <p class="note" id="lzStatus" style="margin-top:8px">—</p>
     </div>
 
-    <div class="card">
+    <div class="card" id="backupCard">
       <h2>Backup &amp; clone</h2>
       <p class="note" style="margin-top:0">Save this puck's controller pairings <em>and</em> every setting to a file, then restore them onto another puck. The other puck becomes a clone — any controller paired to this one connects to it with <strong>no re-pairing</strong>. (Also a plain backup: re-import after a factory erase to get everything back.)</p>
       <div class="row" style="margin:0;flex-wrap:wrap">
@@ -325,6 +444,17 @@
         <input type="file" id="backupFile" accept="application/json,.json" style="display:none">
       </div>
       <p class="note">Import <strong>overwrites</strong> all pairings and settings on the connected puck, then reboots it (~2 s — reconnect after). Tip: pair every controller to one puck, export once, then import onto each spare.</p>
+      <div id="cloneSec">
+        <h3 class="cloneSub">Clone from an official puck</h3>
+        <p class="note" style="margin-top:0">Copy the controller pairings off a Valve puck so those controllers connect to this OpenPuck with <strong>no re-pairing</strong>. Works with one USB port: <b>1.</b> plug in the official puck and read it, <b>2.</b> unplug it, plug in the OpenPuck, Connect, and write. With both plugged in, the browser lists two identical "Steam Controller Puck" entries in step 1 — pick either; if it's the OpenPuck, the panel says so and you pick the other. Existing pairings and settings on the OpenPuck are kept.</p>
+        <div class="row" style="margin:0;flex-wrap:wrap">
+          <button id="cloneRead">1. Read official puck…</button>
+          <button id="cloneWrite" class="primary" disabled>2. Write to this OpenPuck</button>
+          <button id="cloneForget" class="hide">Forget</button>
+        </div>
+        <p class="note" id="cloneStatus">—</p>
+        <p class="note"><b>macOS:</b> reading the official puck needs Chrome in <em>System Settings → Privacy &amp; Security → Input Monitoring</em> (restart Chrome after enabling it). The puck's interfaces include a keyboard, so macOS asks for this — the page can only reach the puck's vendor channel, never keystrokes. You can switch it off again afterwards.</p>
+      </div>
     </div>
 
     <div class="card wide debugonly">
@@ -370,9 +500,11 @@
       <pre id="capOut" style="font:12px ui-monospace,Menlo,monospace;color:var(--fg);background:#0e1017;border:1px solid #232a3a;border-radius:8px;padding:10px;margin-top:10px;max-height:260px;overflow:auto;white-space:pre-wrap"></pre>
     </div>
     </div><!-- .cards -->
-    </div><!-- #tabMain -->
+    <div id="log"></div>
+  </div><!-- #panel -->
+  </div><!-- #tabMain -->
 
-    <div id="tabUpdate" class="hide">
+  <div id="tabUpdate" class="hide">
       <div id="updGate" class="card hide" style="border-color:#7a2233">
         <h2 style="color:var(--bad)">Panel updates not supported by this firmware</h2>
         <p class="note" id="updGateMsg" style="margin:0"></p>
@@ -400,10 +532,7 @@
         <div id="relList" class="note" style="margin:0">loading…</div>
         <p class="note"><b style="color:var(--bad)">Factory reset</b> flashes the <code>-factory-reset</code> build of that version: on its first boot it wipes ALL settings and the controller pairing (you must re-pair), then behaves like the standard build. Use it to recover from a bad config or stale bond.</p>
       </div>
-    </div><!-- #tabUpdate -->
-
-    <div id="log"></div>
-  </div>
+  </div><!-- #tabUpdate -->
 </div>
 
 <!-- blocking modal: covers the whole page while an update is in flight so nothing else can be clicked -->
@@ -419,7 +548,7 @@
 </div>
 
 <script>
-const MODE_NAMES = ["Steam (puck)","Xbox 360","Switch (HORIPAD)","Lizard (always)","Switch Pro + gyro","PS5 DualSense","HID gyro (DS4)","PS5 (game/clean)","DS4 (game/clean)","PS3 (DualShock 3)","Original Xbox","DirectInput (sims)","SInput (SDL native)"];
+const MODE_NAMES = ["Steam (puck)","Xbox 360","Switch (HORIPAD)","Lizard (always)","Switch Pro + gyro","PS5 DualSense","HID gyro (DS4)","PS5 (game/clean)","DS4 (game/clean)","PS3 (DualShock 3)","Original Xbox","DirectInput (sims)","SInput (SDL native)","PS5 console (auth adapter)"];
 const CHORD_FIELD = [17, 18, 19];          // back4 + B/X/Y
 const CHORD_DPAD_FIELD = [34, 35, 36, 37]; // back4 + D-pad left/up/right/down (firmware protocol >= 18)
 const CHORD_DPAD_DEF = [9, 8, 7, 2];       // firmware defaults: PS3, DS4 game, PS5 game, Switch HORIPAD
@@ -599,7 +728,8 @@ const LZ_BTNS = [
   [0x2000,"D-pad Up"],[0x400,"D-pad Down"],[0x1000,"D-pad Left"],[0x800,"D-pad Right"],
   [0x400000,"Right pad click"],[0x4000000,"Left pad click"],
   [0x200000,"Right pad touch"],[0x2000000,"Left pad touch"],
-  [0x10000000,"L-stick → right"],[0x20000000,"L-stick → left"],[0x40000000,"L-stick → down"],[0x80000000,"L-stick → up"],
+  [Math.pow(2,32),"L-stick → right"],[Math.pow(2,33),"L-stick → left"],[Math.pow(2,34),"L-stick → down"],[Math.pow(2,35),"L-stick → up"],
+[Math.pow(2,36),"R-stick → right"],[Math.pow(2,37),"R-stick → left"],[Math.pow(2,38),"R-stick → down"],[Math.pow(2,39),"R-stick → up"],
 ];
 // Keyboard modifier bits (od[0] for KBD output).
 const LZ_MODS = [[0x01,"Ctrl"],[0x02,"Shift"],[0x04,"Alt"],[0x08,"Win/⌘"]];
@@ -613,11 +743,11 @@ const LZ_KEYS = [[0,"— none —"]];
  [0x2d,"- _"],[0x2e,"= +"],[0x46,"Print Screen"]].forEach(k=>LZ_KEYS.push(k));
 for(let i=0;i<12;i++) LZ_KEYS.push([0x3a+i,"F"+(i+1)]);
 const LZ_MBTNS = [[1,"Left click"],[2,"Right click"],[4,"Middle click"]];
-const LZ_AXIS_SRC = [[0,"Right trackpad"],[1,"Left stick"],[2,"Gyro"]];
+const LZ_AXIS_SRC = [[0,"Right trackpad"],[3,"Left trackpad"],[1,"Left stick"],[4,"Right stick"],[2,"Gyro"]];
 const LZ_GYRO_ACT = [[0,"Always"],[1,"While right pad touched"],[2,"While left stick deflected"],[3,"While hold-button held"]];
 const LZ_CONSUMER = [[1,"Volume +"],[2,"Volume −"]];
 
-function lzBtnLabel(mask){ const m=LZ_BTNS.find(b=>b[0]===(mask>>>0)); return m?m[1]:(mask?("0x"+(mask>>>0).toString(16)):""); }
+function lzBtnLabel(mask){ const v=Number(mask)||0; const m=LZ_BTNS.find(b=>Number(b[0])===v); return m?m[1]:(v?("0x"+v.toString(16)):""); }
 let lizardBindings = [];   // [{outType, od:[7], trig, hold}]
 let lizardBusy = false;
 let lizardLoaded = false;  // one-shot: the lizard map is fetched lazily, only once the connected puck proves it speaks v16+
@@ -735,6 +865,386 @@ const RUMBLE_SCALES=[50,75,100,150,200,250,300,400,500];
     const o=document.createElement("option"); o.value=v; o.textContent=v+"%"+(v===200?" (default)":""); sel.appendChild(o); }
 }
 
+// ---- RF recovery / journal status ----
+let rfCapable=false, rfBusy=false, rfLastRefresh=0, rfHopPending=false, rfHandoffActive=false, rfHandoffPhase=0, rfBuilderActive=false, rfBuilderSaving=false, rfBuilderStartPending=false, rfSurveyRunning=false, rfSurveyPending=false, rfSurveyGeneration=0, rfSurveyWatchActive=false, rfSurveyLockActive=false, rfSurveyLockGeneration=0, rfSurveyRetry=0, rfSurveyFailure=0, rfSurveyFailureChannel=0;
+let rfHopRequestedCh=0, rfHopSawHandoff=false;
+let rfPoolChannels=new Set();
+const RF_DESIG=["unexplored","good","poor","mixed"];
+function rfChLabel(ch){ return ch ? `Ch ${ch} · ${2400+ch} MHz` : "—"; }
+function rfElapsedLabel(ms){
+  if(ms<1000) return `${ms} ms`;
+  const s=Math.floor(ms/1000);
+  if(s<60) return `${(ms/1000).toFixed(1)} s`;
+  const m=Math.floor(s/60);
+  if(m<60) return `${m}m ${String(s%60).padStart(2,"0")}s`;
+  const h=Math.floor(m/60);
+  if(h<24) return `${h}h ${String(m%60).padStart(2,"0")}m`;
+  const d=Math.floor(h/24);
+  return `${d}d ${String(h%24).padStart(2,"0")}h`;
+}
+function applyRfStatus(p){
+  if(!p || p.length<13 || p[0]!==1) return;
+  const flags=p[1], current=p[2], target=p[3], startup=p[4], count=p[5];
+  const writes=p[6], generation=p[7]|(p[8]<<8);
+  const seq=((p[9]|(p[10]<<8)|(p[11]<<16)|(p[12]<<24))>>>0);
+  $("#rfActiveCh").textContent=rfChLabel(current);
+  $("#rfTargetCh").textContent=target?rfChLabel(target):"none";
+  $("#rfStartupCh").textContent=rfChLabel(startup || 18);
+  $("#rfJournalSeq").textContent=String(seq);
+  $("#rfJournalWrites").textContent=String(writes);
+  const running=!!(flags&1), pending=!!(flags&2), ambient=!!(flags&4), live=!!(flags&8), handoff=!!(flags&16);
+  const tail=13+count*9;
+  const hopPhase=p.length>=tail+4?p[tail]:0;
+  const hopElapsed16=p.length>=tail+4?(p[tail+1]|(p[tail+2]<<8)):0;
+  const hopOld=p.length>=tail+4?p[tail+3]:0;
+  // The automatic-handoff trailer follows 4 handoff bytes, 7 Builder bytes,
+  // and the ambient-survey channel byte. Parse it before rendering handoff state.
+  const autoBase=tail+12;
+  const waitReason=p.length>=autoBase+5?p[autoBase]:0;
+  const neutralMs=p.length>=autoBase+5?(p[autoBase+1]|(p[autoBase+2]<<8)):0;
+  const recoveryCooldown=p.length>=autoBase+5?p[autoBase+3]:0;
+  const recoveryFailedTarget=p.length>=autoBase+5?p[autoBase+4]:0;
+  const surveyDiagBase=autoBase+5;
+  const surveyRetry=p.length>=surveyDiagBase+3?p[surveyDiagBase]:0;
+  const surveyFailure=p.length>=surveyDiagBase+3?p[surveyDiagBase+1]:0;
+  const surveyFailureChannel=p.length>=surveyDiagBase+3?p[surveyDiagBase+2]:0;
+  const handoffElapsedBase=surveyDiagBase+3;
+  let hopElapsed=hopElapsed16;
+  if(p.length>=handoffElapsedBase+8){
+    const lo=((p[handoffElapsedBase]|(p[handoffElapsedBase+1]<<8)|(p[handoffElapsedBase+2]<<16)|(p[handoffElapsedBase+3]<<24))>>>0);
+    const hi=((p[handoffElapsedBase+4]|(p[handoffElapsedBase+5]<<8)|(p[handoffElapsedBase+6]<<16)|(p[handoffElapsedBase+7]<<24))>>>0);
+    hopElapsed=hi*4294967296+lo;
+  }
+  const hopPhaseText=["Idle","Waiting for neutral","Authorizing","Switching","Acquiring","Reconciling","Rolling back","Reacquiring"];
+  let hopText=hopPhaseText[hopPhase]||("Phase "+hopPhase);
+  if(hopPhase===1){
+    if(waitReason===1) hopText="Starting hop · awaiting fresh controller reports";
+    else if(waitReason===2) hopText="Input detected · waiting for neutral";
+    else if(waitReason===3) hopText=`Neutral · ${Math.min(neutralMs,250)}/250 ms`;
+  }
+  if(hopPhase===2||hopPhase===3||hopPhase===4) hopText+=(target?` Ch ${target}`:"");
+  else if(hopPhase>=5) hopText+=(hopOld?` Ch ${hopOld}`:"");
+  if(hopPhase) hopText+=` · ${rfElapsedLabel(hopElapsed)}`;
+  else if(recoveryCooldown) hopText=`Recovery cooldown · ${recoveryCooldown}s${recoveryFailedTarget?` · Ch ${recoveryFailedTarget} excluded`:""}`;
+  if(hopPhase||!rfHopPending) $("#rfHandoffStatus").textContent=hopText;
+  const builderBase=tail+4;
+  const builderPhase=p.length>=builderBase+7?p[builderBase]:0;
+  const builderIndex=p.length>=builderBase+7?p[builderBase+1]:0;
+  const builderChannel=p.length>=builderBase+7?p[builderBase+2]:0;
+  const builderProgress=p.length>=builderBase+7?p[builderBase+3]:0;
+  const builderMask=p.length>=builderBase+7?p[builderBase+4]:0;
+  const builderBest=p.length>=builderBase+7?p[builderBase+5]:0;
+  const builderFailure=p.length>=builderBase+7?p[builderBase+6]:0;
+  const surveyChannel=p.length>=builderBase+8?p[builderBase+7]:0;
+  const builderFailureText=["","no live controller","RF workflow busy","journal storage full","no valid channel","final hop failed","journal save failed","journal write could not be completed","could not read controller idle timeout","startup save failed","ambient survey failed"];
+  let builderText="Idle";
+  if(builderPhase===1) builderText="Preparing controllers / ambient survey";
+  else if(builderPhase===2) builderText=`Testing ${Math.min(builderIndex+1,count)}/${count} · hopping to Ch ${builderChannel}`;
+  else if(builderPhase===3) builderText=`Testing ${Math.min(builderIndex+1,count)}/${count} · settling Ch ${builderChannel}`;
+  else if(builderPhase===4) builderText=`Testing ${Math.min(builderIndex+1,count)}/${count} · Ch ${builderChannel} · ${builderProgress}/60 s`;
+  else if(builderPhase===5) builderText=`Testing ${Math.min(builderIndex+1,count)}/${count} · between channels`;
+  else if(builderPhase===6) builderText="Selecting best channel";
+  else if(builderPhase===7) builderText=`Final hop · Ch ${builderBest||builderChannel}`;
+  else if(builderPhase===8) builderText=`Saving journal${builderBest?` · Ch ${builderBest}`:""}`;
+  else if(builderPhase===9) builderText=`Paused · waiting for controller cohort 0x${builderMask.toString(16).toUpperCase()}`;
+  else if(builderPhase===10) builderText=`Complete${builderBest?` · Ch ${builderBest} selected`:""}`;
+  else if(builderPhase===11) builderText="Canceled";
+  else if(builderPhase===12) builderText=`Failed · ${builderFailureText[builderFailure]||("code "+builderFailure)}`;
+  $("#rfBuilderStatus").textContent=builderText;
+  rfBuilderActive=builderPhase>=1&&builderPhase<=9;
+  rfBuilderSaving=builderPhase===8;
+  rfHandoffActive=handoff;
+  rfHandoffPhase=hopPhase;
+  if(rfBuilderStartPending&&builderPhase!==0) rfBuilderStartPending=false;
+  $("#rfBuilder").textContent=rfBuilderActive?"Cancel Journal Build":rfBuilderStartPending?"Starting…":"Build RF Journal";
+  syncRfBuilderDisabled();
+  rfSurveyRunning=running;
+  rfSurveyPending=pending;
+  rfSurveyGeneration=generation;
+  rfSurveyRetry=surveyRetry;
+  rfSurveyFailure=surveyFailure;
+  rfSurveyFailureChannel=surveyFailureChannel;
+  if(rfSurveyLockActive&&(surveyFailure||(!running&&!pending&&generation!==rfSurveyLockGeneration)))
+    rfSurveyLockActive=false;
+  if(rfHopPending&&handoff) rfHopSawHandoff=true;
+  if(rfHopPending&&!rfHopRequestedCh&&!handoff) rfHopPending=false;
+  const surveyFailureText=["","sample timeout","incomplete scan"];
+  $("#rfSurveyState").textContent=running?(surveyRetry&&surveyChannel?`retrying Ch ${surveyChannel} · ${surveyRetry}/5`:surveyChannel?`surveying Ch ${surveyChannel}`:"surveying"):pending?(handoff?"queued for handoff":"starting survey"):surveyFailure?`failed${surveyFailureChannel?` · Ch ${surveyFailureChannel}`:""} · ${surveyFailureText[surveyFailure]||(`code ${surveyFailure}`)}`:ambient?`cached #${generation}`:"not sampled";
+  const body=$("#rfJournalBody"), bars=$("#rfAmbientBars"); body.innerHTML=""; bars.innerHTML=""; rfPoolChannels=new Set();
+  for(let i=0;i<count;i++){
+    const q=13+i*9; if(q+9>p.length) break;
+    const ch=p[q], noise=p[q+1], d=p[q+2], worst=p[q+3], mean=p[q+4], conf=p[q+5], trials=p[q+6], penalty=p[q+7], recent=p[q+8];
+    rfPoolChannels.add(ch);
+    const tr=document.createElement("tr"); tr.dataset.rfCh=String(ch);
+    const desig=RF_DESIG[d]||("state "+d);
+    tr.innerHTML=`<td>${ch}${ch===current?' <span class="pill up">active</span>':''}${ch===target?' <span class="pill rf-target">target</span>':''}</td><td>${2400+ch}</td><td>${desig}</td><td>${trials?worst+'%':'—'}</td><td>${trials?mean+'%':'—'}</td><td>${trials?conf:'—'}</td><td>${trials}</td><td>${trials?penalty:'—'}</td><td>${noise?'-'+noise+' dBm':'—'}</td><td>${recent||'—'}</td>`;
+    const hopCell=document.createElement("td");
+    const hopBtn=document.createElement("button");
+    hopBtn.textContent=ch===current?"Active":"Hop";
+    hopBtn.dataset.rfHop="1";
+    hopBtn.disabled=ch===current||rfSurveyLockActive||rfHopWorkflowBlocked()||rfHopPending||rfBuilderActive;
+    hopBtn.style.padding="4px 8px";
+    hopBtn.dataset.rfCurrent=ch===current?"1":"0";
+    hopBtn.addEventListener("click",()=>hopRf(ch));
+    hopCell.appendChild(hopBtn);
+    const startupBtn=document.createElement("button");
+    startupBtn.textContent=ch===startup?"Startup ✓":"Startup";
+    startupBtn.dataset.rfStartup="1";
+    startupBtn.dataset.rfStartupSelected=ch===startup?"1":"0";
+    startupBtn.disabled=rfSurveyLockActive||ch===startup;
+    startupBtn.style.cssText="padding:4px 8px;margin-left:6px";
+    startupBtn.title="Use this channel on the next boot. This does not mark the channel good.";
+    startupBtn.addEventListener("click",()=>manualStartupRf(ch));
+    hopCell.appendChild(startupBtn);
+    tr.appendChild(hopCell);
+    body.appendChild(tr);
+    const col=document.createElement("div"); col.style.cssText="flex:1;min-width:18px;height:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center";
+    const h=noise?Math.max(6,Math.min(58,(noise-35)*1.15)):4;
+    col.title=noise?`Ch ${ch}: ambient peak -${noise} dBm`:`Ch ${ch}: no ambient sample`;
+    col.innerHTML=`<div style="font-size:9px;color:#8ba2c4">${noise?'-'+noise:''}</div><div style="width:100%;height:${h}px;background:currentColor;opacity:${noise?'.72':'.18'};border-radius:2px 2px 0 0"></div><div style="font-size:9px;margin-top:2px">${ch}</div>`;
+    bars.appendChild(col);
+  }
+  syncRfSurveyControls();
+}
+function syncRfSurveyControls(){
+  const locked=rfSurveyLockActive;
+  $("#rfSurvey").disabled=locked||rfBuilderActive;
+  for(const tr of $("#rfJournalBody").querySelectorAll("tr")){
+    for(const btn of tr.querySelectorAll("button[data-rf-hop]"))
+      btn.disabled=locked||rfHopPending||rfBuilderActive||btn.dataset.rfCurrent==="1"||rfHopWorkflowBlocked();
+    for(const btn of tr.querySelectorAll("button[data-rf-startup]"))
+      btn.disabled=locked||btn.dataset.rfStartupSelected==="1";
+  }
+  syncRfBuilderDisabled();
+}
+function rfBuilderWorkflowBlocked(){
+  // Waiting-for-neutral is the automatic, pre-E4 admission phase. Firmware can
+  // safely yield that phase to an explicit Builder request; every other live
+  // handoff phase remains non-preemptible.
+  return (rfHandoffActive||rfHopPending) && !(rfHandoffActive&&rfHandoffPhase===1);
+}
+function rfHopWorkflowBlocked(){
+  // Hop itself now uses the production automatic neutral-gated path, so an
+  // existing handoff remains authoritative until it reaches a terminal state.
+  return rfHandoffActive;
+}
+function syncRfBuilderDisabled(){
+  $("#rfBuilder").disabled=rfSurveyLockActive||rfBuilderSaving||rfBuilderStartPending||(!rfBuilderActive&&rfBuilderWorkflowBlocked());
+}
+function setRfHopButtonsDisabled(disabled){
+  rfHopPending=!!disabled;
+  for(const tr of $("#rfJournalBody").querySelectorAll("tr")){
+    for(const btn of tr.querySelectorAll("button[data-rf-hop]"))
+      btn.disabled=rfSurveyLockActive||rfHopPending||rfBuilderActive||btn.dataset.rfCurrent==="1"||rfHopWorkflowBlocked();
+  }
+  // Keep the Builder interlock synchronized with the local Hop latch as well
+  // as firmware handoff state. The terminal status frame arrives before the
+  // Hop finally block releases rfHopPending, so applyRfStatus() may have
+  // left this DOM button disabled using the old latch value.
+  syncRfBuilderDisabled();
+}
+function showRfHopTarget(ch){
+  $("#rfTargetCh").textContent=rfChLabel(ch);
+  for(const tr of $("#rfJournalBody").querySelectorAll("tr")){
+    const cell=tr.cells[0]; if(!cell) continue;
+    for(const badge of cell.querySelectorAll(".rf-target")) badge.remove();
+    if(+tr.dataset.rfCh===ch){
+      const badge=document.createElement("span"); badge.className="pill rf-target"; badge.textContent="target";
+      cell.append(" ",badge);
+    }
+  }
+}
+async function waitRfUiIdle(){
+  for(let i=0;i<100&&rfBusy&&dev;i++) await new Promise(resolve=>setTimeout(resolve,50));
+  return !!dev&&!rfBusy;
+}
+async function hopRf(ch){
+  if(!dev||isDongle||!rfCapable||!rfPoolChannels.has(ch)||rfSurveyLockActive||rfHopPending||rfBuilderActive||rfHopWorkflowBlocked()) return;
+  setRfHopButtonsDisabled(true);
+  rfHopRequestedCh=ch;
+  rfHopSawHandoff=false;
+  showRfHopTarget(ch);
+  $("#rfHandoffStatus").textContent=`Requesting Ch ${ch}`;
+  if(!(await waitRfUiIdle())){
+    $("#rfHandoffStatus").textContent=`Hop not started · Ch ${ch}`;
+    rfHopRequestedCh=0;
+    setRfHopButtonsDisabled(false);
+    return;
+  }
+  rfBusy=true;
+  let terminal=false, sawStatus=false;
+  try{
+    await waitIdle(); if(!dev) return;
+    await send([0x02,99,ch]);
+    let p=await readFrame(0xAD,13,256);
+    for(let i=0;i<1200&&dev;i++){
+      if(p){
+        sawStatus=true;
+        applyRfStatus(p);
+        const active=!!(p[1]&16), current=p[2];
+        if(active) rfHopSawHandoff=true;
+        if(!active&&current===ch){ $("#rfHandoffStatus").textContent=`Complete · Ch ${ch}`; terminal=true; break; }
+        if(!active&&rfHopSawHandoff){ $("#rfHandoffStatus").textContent=`Rolled back · Ch ${current}`; terminal=true; break; }
+        if(!active&&!rfHopSawHandoff&&i>=6){ $("#rfHandoffStatus").textContent=`Hop not started · stayed Ch ${current}`; terminal=true; break; }
+      }
+      await new Promise(resolve=>setTimeout(resolve,100));
+      await send([0x02,97,1]);
+      p=await readFrame(0xAD,13,256);
+    }
+    if(!terminal&&dev) $("#rfHandoffStatus").textContent=sawStatus?`Handoff still pending · Ch ${ch}`:"Hop status unavailable";
+    if(sawStatus) rfLastRefresh=Date.now();
+  }catch(e){
+    $("#rfHandoffStatus").textContent=`Hop error · Ch ${ch}`;
+    log("RF hop err: "+e.message);
+  }finally{
+    rfBusy=false;
+    rfHopRequestedCh=0;
+    setRfHopButtonsDisabled(rfHandoffActive);
+  }
+}
+
+async function manualStartupRf(ch){
+  if(!dev||isDongle||!rfCapable||!rfPoolChannels.has(ch)||rfSurveyLockActive) return;
+  if(!(await waitRfUiIdle())) return;
+  rfBusy=true;
+  try{
+    await waitIdle(); if(!dev) return;
+    await send([0x02,100,ch]);
+    const p=await readFrame(0xAD,13,256); if(p) applyRfStatus(p);
+    rfLastRefresh=Date.now();
+  }catch(e){ log("RF startup err: "+e.message); }
+  finally{ rfBusy=false; }
+}
+async function manualJournalBuilderRf(){
+  if(!dev||isDongle||!rfCapable||rfSurveyLockActive||rfBuilderSaving||rfBuilderStartPending) return;
+  if(rfBuilderActive){
+    if(!confirm("Cancel the RF Journal Builder? The current safe RF operation will finish, the puck will return to the channel that was active before the build, and the existing saved journal will be preserved.")) return;
+    if(!(await waitRfUiIdle())) return;
+    rfBusy=true;
+    try{
+      await waitIdle(); if(!dev) return;
+      await send([0x02,101,0]);
+      const p=await readFrame(0xAD,13,256); if(p) applyRfStatus(p);
+      rfLastRefresh=Date.now();
+    }catch(e){ log("RF journal builder cancel err: "+e.message); }
+    finally{ rfBusy=false; }
+    return;
+  }
+  const ok=confirm("RF Journal Builder\n\nPlace all connected controllers at approximately the farthest distance from the puck at which you normally use them, and leave them in their normal operating location during the test.\n\nThe puck will survey ambient RF, test all 14 recovery channels for about 60 seconds each, select the best channel, and save one completed RF journal record. The test takes roughly 15 minutes.\n\nStart the journal build?");
+  if(!ok) return;
+  rfBuilderStartPending=true;
+  $("#rfBuilderStatus").textContent="Starting…";
+  $("#rfBuilder").textContent="Starting…";
+  $("#rfBuilder").disabled=true;
+  if(!(await waitRfUiIdle())){
+    rfBuilderStartPending=false;
+    $("#rfBuilder").textContent="Build RF Journal";
+    syncRfBuilderDisabled();
+    return;
+  }
+  rfBusy=true;
+  let sawStatus=false;
+  try{
+    await waitIdle(); if(!dev) return;
+    await send([0x02,101,1]);
+    // Latch the Start button until firmware positively reports either an
+    // active Builder phase or a terminal failure. This closes the duplicate
+    // Start window while the first RF-status response is still propagating.
+    for(let i=0;i<20&&dev&&rfBuilderStartPending;i++){
+      const p=await readFrame(0xAD,13,256);
+      if(p){ sawStatus=true; applyRfStatus(p); }
+      if(!rfBuilderStartPending) break;
+      await new Promise(resolve=>setTimeout(resolve,100));
+      await send([0x02,97,1]);
+    }
+    if(rfBuilderStartPending){
+      rfBuilderStartPending=false;
+      $("#rfBuilderStatus").textContent=sawStatus?"Start outcome unknown · waiting for RF status":"Start status unavailable";
+      $("#rfBuilder").textContent="Build RF Journal";
+      syncRfBuilderDisabled();
+    }
+    if(sawStatus) rfLastRefresh=Date.now();
+  }catch(e){
+    rfBuilderStartPending=false;
+    $("#rfBuilder").textContent="Build RF Journal";
+    syncRfBuilderDisabled();
+    log("RF journal builder err: "+e.message);
+  }
+  finally{ rfBusy=false; }
+}
+async function manualSurveyRf(){
+  if(!dev||isDongle||!rfCapable||rfSurveyWatchActive||rfSurveyLockActive) return;
+  rfSurveyLockGeneration=rfSurveyGeneration;
+  rfSurveyLockActive=true;
+  rfSurveyWatchActive=true;
+  syncRfSurveyControls();
+  $("#rfSurveyState").textContent="requesting…";
+  if(!(await waitRfUiIdle())){
+    rfSurveyWatchActive=false;
+    rfSurveyLockActive=false;
+    syncRfSurveyControls();
+    return;
+  }
+  rfBusy=true;
+  const startGeneration=rfSurveyLockGeneration;
+  let sawSurvey=false, sawStatus=false, terminal=false;
+  try{
+    await waitIdle(); if(!dev) return;
+    await send([0x02,98,1]);
+    // A successful request is reflected immediately as pending/running in the
+    // dedicated RF-status frame. Poll faster than the 100-ms scanner step so
+    // per-channel progress and retries remain visible.
+    for(let i=0;i<400&&dev;i++){
+      const p=await readFrame(0xAD,13,256);
+      if(p){
+        sawStatus=true;
+        const flags=p[1], running=!!(flags&1), pending=!!(flags&2);
+        const generation=p[7]|(p[8]<<8);
+        applyRfStatus(p);
+        if(running||pending) sawSurvey=true;
+        if(rfSurveyFailure){ terminal=true; break; }
+        if(!running&&!pending&&generation!==startGeneration){ terminal=true; break; }
+        if(!running&&!pending&&!sawSurvey&&i>=2){
+          rfSurveyLockActive=false;
+          $("#rfSurveyState").textContent="Survey not started · RF workflow busy";
+          terminal=true;
+          break;
+        }
+      }
+      await new Promise(resolve=>setTimeout(resolve,50));
+      await send([0x02,97,1]);
+    }
+    if(!terminal){
+      if(rfSurveyRunning||rfSurveyPending) $("#rfSurveyState").textContent=rfSurveyRunning?"Survey still active":"Survey queued";
+      else if(!sawStatus){
+        rfSurveyLockActive=false;
+        $("#rfSurveyState").textContent="Survey status unavailable";
+      }
+    }
+    if(sawStatus) rfLastRefresh=Date.now();
+  }catch(e){
+    rfSurveyLockActive=false;
+    $("#rfSurveyState").textContent="Survey error";
+    log("RF survey err: "+e.message);
+  }
+  finally{
+    rfBusy=false;
+    rfSurveyWatchActive=false;
+    syncRfSurveyControls();
+  }
+}
+async function refreshRfStatus(survey=false){
+  if(!dev||isDongle||!rfCapable||rfBusy) return;
+  rfBusy=true;
+  try{
+    await waitIdle(); if(!dev) return;
+    await send([0x02,survey?98:97,1]);
+    const p=await readFrame(0xAD,13,256); if(p) applyRfStatus(p);
+    rfLastRefresh=Date.now();
+  }catch(e){ log("RF status err: "+e.message); }
+  finally{ rfBusy=false; }
+}
+
 // ---- per-slot tab state ----
 let g_activeSlot = 0;
 let g_slotData = []; // [{up, battery, rssi}] indexed by slot 0..3, only set for bonded slots
@@ -805,6 +1315,7 @@ async function openDevice(d){
     $("#connectBtn").textContent="Reconnect";
     $("#panel").classList.remove("hide");
     applyDeviceProfile(); // show the controller UI + hide puck-only cards (or vice-versa)
+    cloneRender();
     log(`connected — ${kind} ${dev.serialNumber||"?"} (VID ${dev.vendorId.toString(16)} PID ${dev.productId.toString(16)} iface ${ifNum})`);
     // resume a stability test across the reset: re-arm the firmware buzz and start timing the next run
     // (puck-only: the dongle has no stability-test / haptic path)
@@ -856,6 +1367,7 @@ function onGone(){
   window._wedgeEp=false; window._wedgePeak=0; // re-arm the live wedge logger for the next wedge episode
   window._lastBlobTs=0; window._hbLostEp=false; // re-arm the heartbeat watchdog (don't fire on a stale pre-reset timestamp)
   polling=false; dev=null; tabInited=false; // re-default the config tab to the mode on next connect
+  cloneRender();
   checkUpdateNotice(); // no device = no notice
   $("#connState").textContent="reconnecting…"; $("#connState").className="pill dn";
   $("#panel").classList.add("hide");
@@ -905,7 +1417,7 @@ function applyBlob(p){
   // Lazy, capability-gated lizard-map load: only after a blob proves the puck speaks v16+ (the op-0x11 dump).
   // On older firmware 0x11 is dropped silently and readLizard() would block the endpoint forever, so we must
   // NEVER send it blind at connect. One-shot per connection (reset in openDevice).
-  if(!lizardLoaded && p[0]>=16){ lizardLoaded=true; loadLizard(); }
+  if(!lizardLoaded && p[0]>=16){ lizardLoaded=true; lzV2Load(); }
   const mode=p[1], mDiv=p[2], mFric=p[3]; // p[4..11] mirror the active type (per-type block below is authoritative)
   const slot=p[10], up=p[11], f1=(p[12]|(p[13]<<8));
   const newps=(p.length>16?(p[15]|(p[16]<<8)):0), persistMode=(p.length>22?p[22]:0);
@@ -936,6 +1448,12 @@ function applyBlob(p){
   const rumbleCap=(p[0]>=21 && p.length>193);
   const rumbleScale=rumbleCap?p[51]*2:200, rumbleStyle=rumbleCap?p[193]:0;
   const rssi=(p.length>37?p[37]:0);
+  // Reconciled firmware advertises RF recovery in the append-only v22 byte (firmware p[196] -> JS p[194]).
+  // Keep the old p[179] check so the same panel can still talk to the hardware-validated pre-reconcile RF build.
+  rfCapable=(p.length>194 && p[194]===0x52) || (p.length>179 && p[179]===0x52);
+  const rfCard=$("#rfRecoveryCard"); if(rfCard) rfCard.classList.toggle("hide", !rfCapable);
+  if(rfCapable&&Date.now()-rfLastRefresh>(rfHandoffActive||rfHopPending||rfSurveyRunning||rfSurveyPending?100:rfBuilderActive?500:2000)) refreshRfStatus(false);
+
 
   // per-slot link status (protocol v8, p.length >= 73)
   const hasSlotsData = p.length >= 73;
@@ -1118,6 +1636,7 @@ function applyBlob(p){
   checkUpdateNotice(); // needs BOTH the installed version (this blob) and relCache (fetched on connect)
   setSlider("mDiv",mDiv); setSlider("mFric",mFric);
   $("#persistMode").textContent = persistMode? "on":"off"; $("#persistMode").classList.toggle("active",!!persistMode);
+  { const la=(p.length>179?p[179] === 0xEE:false); $("#isMachineInternal").textContent = la?"on":"off"; $("#isMachineInternal").classList.toggle("active",!!la); }
   // per-type button config (blob v10/v17): 4 types x 9 bytes. readBlob() strips the 2-byte [0xA5][len] header, so
   // the firmware's buffer index 75 lands at JS index 73 here.
   if(p.length>=73+TYPE_DEFS.length*9){
@@ -1169,7 +1688,7 @@ function setSlider(id,v){ const el=$("#"+id); if(document.activeElement!==el){ e
 
 let inflight=false;
 async function refresh(){
-  if(!dev||inflight||capturing||backupBusy||flightBusy||lizardBusy) return; inflight=true;
+  if(!dev||inflight||capturing||backupBusy||flightBusy||lizardBusy||rfBusy) return; inflight=true;
   // try/finally: an exception anywhere in here (applyBlob included) must never leave inflight latched true --
   // that would silently kill all future polls and read as a fake "heartbeat lost".
   try{
@@ -1193,7 +1712,7 @@ function applyDongleStatus(p){
     const q=3+i*26; if(q+26>p.length) break;
     const dec=new TextDecoder("latin1");
     let serial=dec.decode(new Uint8Array(p.slice(q+10,q+26)));
-    const z=serial.indexOf(" "); if(z>=0) serial=serial.slice(0,z);
+    const z=serial.indexOf("\0"); if(z>=0) serial=serial.slice(0,z);
     serial=serial.replace(/[^\x20-\x7e]/g,"").trim(); // strip NUL padding / stray non-printables
     bonds.push({slot:p[q], alive:!!p[q+1],
       puuid:p.slice(q+2,q+6), iuuid:p.slice(q+6,q+10), serial});
@@ -1265,6 +1784,7 @@ function buildBackup(p, bp){
   // those settings existed carry rumble/swProRate/swGyro10 keys instead — now-removed settings, ignored.)
   if(p[0]>=18 && p.length>183) cfg.chordD=[p[180],p[181],p[182],p[183]];
   if(p[0]>=19 && p.length>184) cfg.swGyroLegacy=p[184];
+  if(p[0]>=21 && p.length>179) cfg.emulateSteamMachine=p[179];
   // version 2: include the lizard map so it survives a backup/restore cycle.
   // Guard on !lizardBusy to avoid a race with the one-shot lazy load (lizardExchange sets
   // lizardBusy while the initial 0x11 fetch is in flight); if the load is still pending the
@@ -1347,6 +1867,8 @@ async function importBackup(file){
     // Switch Pro gyro mapping (v19+ backups only). Backups also carry rumble/swProRate/swGyro10 from the
     // removed settings; those fields no longer exist on the puck, so they are not replayed.
     if(c.swGyroLegacy!==undefined) await sf(38, c.swGyroLegacy?1:0);
+    if(c.emulateSteamMachine!==undefined) await sf(29, c.emulateSteamMachine==0xEE?1:0);
+    
     // c.types is absent in some very old backups created before per-type paddle/haptic config
     // was added to the panel export; guard so a missing field never crashes the import mid-flight.
     if(typeN){
@@ -1396,6 +1918,852 @@ async function importBackup(file){
     log("import FAILED — "+e.message);
     modalDone(false, e.message+" — the import stopped partway; reconnect and retry.", "Import failed");
   } finally { backupBusy=false; }
+}
+
+// ---- Clone from an official Valve puck ----
+// The Valve puck answers the bond read Steam itself uses: SET feature report 2 [0xA3], then GET report 2 ->
+// [0xA3][0x18][24-byte rec] for that interface's slot (one vendor interface per slot, plus one non-slot
+// interface that reads back empty). Only the 8 UUID bytes matter on-air -- the controller connects to any puck
+// beaconing its bonded UUID pair -- so the copied record makes this OpenPuck a drop-in for the Valve one.
+// The Valve puck is a plain HID device, so it is reached over WebHID: WebUSB cannot claim HID interfaces.
+const VALVE_PUCK_HID={vendorId:0x28DE, productId:0x1304, usagePage:0xFF00};
+async function readOfficialBonds(){
+  // the chooser grants every interface of the picked puck at once, one HIDDevice per interface
+  const picked=await navigator.hid.requestDevice({filters:[VALVE_PUCK_HID]});
+  if(!picked.length) return null;
+  const recs=[];
+  for(const d of picked){
+    if(!d.collections.some(c=>c.usagePage===0xFF00)) continue;
+    try{
+      if(!d.opened) await d.open();
+      const q=new Uint8Array(63); q[0]=0xA3;
+      await d.sendFeatureReport(2, q);
+      const v=await d.receiveFeatureReport(2);
+      const b=new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+      // Chrome may or may not keep the report-id byte at the front of a feature report
+      const o=(b[0]===0xA3) ? 0 : (b[1]===0xA3 ? 1 : -1);
+      if(o<0 || b[o+1]!==0x18 || b.length<o+26) continue;
+      const rec=Array.from(b.slice(o+2, o+26));
+      if(rec.slice(0,8).every(x=>x===0)) continue;
+      if(!recs.some(r=>r.slice(0,8).every((x,i)=>x===rec[i]))) recs.push(rec);
+    }catch(e){ /* an interface without the bond command; the slot interfaces still answer */ }
+    finally{ try{ if(d.opened) await d.close(); }catch(e){} }
+  }
+  return recs;
+}
+// Read pairings are held in localStorage between the two steps: with one USB port the official puck is
+// unplugged before the OpenPuck goes in, and a page reload in between must not lose them.
+const CLONE_KEY="opk-clone-recs";
+function cloneLoad(){
+  try{ const a=JSON.parse(localStorage.getItem(CLONE_KEY)||"[]"); return a.map(hexDec).filter(r=>r.length===24); }
+  catch(e){ return []; }
+}
+function cloneRender(){
+  // Inside the Backup & clone card while an OpenPuck is connected; standalone above the (hidden) panel otherwise,
+  // so step 1 still works with only the official puck plugged in.
+  const home=dev ? $("#backupCard") : $("#cloneHome"), sec=$("#cloneSec");
+  if(sec.parentNode!==home) home.appendChild(sec);
+  $("#cloneHome").classList.toggle("hide", !!dev);
+  const recs=cloneLoad(), st=$("#cloneStatus");
+  $("#cloneWrite").disabled = !recs.length || !dev || isDongle;
+  $("#cloneForget").classList.toggle("hide", !recs.length);
+  if(!recs.length) st.textContent="Nothing read yet.";
+  else if(!dev) st.textContent="Holding "+recs.length+" pairing(s) from the official puck. Unplug it, plug in the OpenPuck and click Connect.";
+  else if(isDongle) st.textContent="Holding "+recs.length+" pairing(s) — connect an OpenPuck (not a ReversePuck dongle) to write them.";
+  else st.textContent="Holding "+recs.length+" pairing(s) — ready to write to OpenPuck "+(dev.serialNumber||"?")+".";
+}
+// This OpenPuck's slots via the 0x09 bond dump (null = firmware too old to export, so too old to import too).
+// Caller holds backupBusy.
+async function openPuckSlots(){
+  await send([0x09]);
+  let bp=null; for(let t=0;t<8 && !bp;t++) bp=await readFrame(0xA7, 2+4*24);
+  if(!bp) return null;
+  const slots=[];
+  for(let s=0;s<4;s++) slots.push(((bp[1]>>s)&1) ? Array.from(bp.slice(2+s*24, 2+s*24+24)) : null);
+  return slots;
+}
+const sameBondKey=(a,b)=>a.slice(0,8).every((x,i)=>x===b[i]);
+const PICK_HINT=" — with both pucks plugged in the picker lists two identical \"Steam Controller Puck\" entries; read again and pick the other one.";
+async function cloneRead(){
+  if(!navigator.hid){ log("clone: this browser has no WebHID — use Chrome or Edge"); return; }
+  let recs;
+  try{ recs=await readOfficialBonds(); }
+  catch(e){ if(e.name!=="NotFoundError") log("clone: couldn't read the official puck — "+e.message); return; }
+  if(!recs) return;
+  if(!recs.length){
+    log("clone: no controller pairings found on the selected puck"+(dev && !isDongle ? PICK_HINT : ""));
+    return;
+  }
+  // Both pucks share VID/PID and name, so the picker can't tell them apart: catch picking the connected OpenPuck.
+  if(dev && !isDongle){
+    backupBusy=true; await waitIdle();
+    let slots=null;
+    try{ slots=await openPuckSlots(); } finally { backupBusy=false; }
+    if(slots && recs.every(r=>slots.some(x=>x && sameBondKey(x,r)))){
+      log("clone: those are this OpenPuck's own pairings (or they're already cloned)"+PICK_HINT);
+      return;
+    }
+  }
+  localStorage.setItem(CLONE_KEY, JSON.stringify(recs.map(hexEnc)));
+  log("clone: read "+recs.length+" pairing(s) from the official puck");
+  cloneRender();
+}
+async function cloneWrite(){
+  const recs=cloneLoad();
+  if(!dev || !recs.length) return;
+  backupBusy=true; await waitIdle();
+  try{
+    // the 0x09 bond dump doubles as the capability probe: firmware that can't export can't import (0x0D) either
+    const slots=await openPuckSlots();
+    if(!slots){ log("clone ABORTED — this OpenPuck's firmware is too old for bond import; update it first"); return; }
+    // also what happens when step 1 read this OpenPuck itself (same VID/PID as the Valve puck)
+    const todo=recs.filter(r=>!slots.some(x=>x && sameBondKey(x,r)));
+    if(!todo.length){
+      log("clone: those pairings are already on this OpenPuck — nothing to do");
+      localStorage.removeItem(CLONE_KEY); cloneRender(); return;
+    }
+    const free=[0,1,2,3].filter(s=>!slots[s]);
+    if(todo.length>free.length){
+      log("clone: needs "+todo.length+" free slot(s) but this OpenPuck has "+free.length+" — remove a pairing first");
+      return;
+    }
+    if(!confirm("Copy "+todo.length+" controller pairing(s) onto the CONNECTED OpenPuck (serial "+(dev.serialNumber||"?")
+      +")?\n\nExisting pairings and settings are kept. The OpenPuck reboots afterwards.\n\n"
+      +"Keep the official puck unplugged while using this one: with both powered, they compete for the same controller.")) return;
+    modalOpen("Clone from official puck");
+    try{
+      for(let i=0;i<todo.length;i++){
+        modalStage("Writing pairing "+(i+1)+" of "+todo.length, Math.floor(i*100/(todo.length+1)));
+        await send([0x0D, free[i], 1, ...todo[i]]); await readBlob();
+      }
+      modalStage("Committing + rebooting", 99);
+      // 0xFF = keep the current mode; the reboot regenerates the session addresses from the new bonds
+      await send([0x0E, 0xFF]);
+      localStorage.removeItem(CLONE_KEY);
+      log("cloned "+todo.length+" pairing(s) into slot(s) "+free.slice(0,todo.length).join(",")+" — rebooting");
+      modalDone(true, "Pairings copied — the OpenPuck is rebooting. Turn the controller on and it connects here.");
+    }catch(e){
+      log("clone FAILED — "+e.message);
+      modalDone(false, e.message+" — reconnect and retry.", "Clone failed");
+    }
+  } finally {
+    // polling was paused across the confirm dialog; restart the heartbeat clock so the pause doesn't read as a wedge
+    window._lastBlobTs=Date.now();
+    backupBusy=false; cloneRender();
+  }
+}
+
+// ---- Pairing & controller management (WebHID) ----
+// Why WebHID instead of the panel's WebUSB channel: the official Valve puck has no WebUSB interface at all,
+// and the command channel (feature reports on the vendor 0xFF00 collection) is byte-identical across Valve
+// puck, OpenPuck and Steam Machine receiver -- so one engine pairs/manages all of them, plus a controller
+// plugged in over USB, plus -- wirelessly -- a controller already connected to a puck, through that puck's
+// feature-1 relay (the same path Steam uses for settings writes; PROTOCOL.md §3.3/§10.2). WebUSB cannot
+// claim the HID interfaces, so this coexists with the WebUSB session (cloneRead relies on the same fact).
+// Framing everywhere: SET feature [rid][cmd][len][payload...], padded to the 63-byte report size like
+// scpair.py's hidraw buffer; replies [?rid?][cmd][len][payload...] -- Chrome may or may not keep the
+// report-id byte (feFind). Nothing here needs a firmware change: 0xA2/0xA3/0xB4/0xAE are answered locally
+// by the puck, and 0xED/0xEE/0xEF/0x95 on rid 1 are relayed to the controller (0xED is a tracked query --
+// the GET stalls until the controller's tag-4 answer lands, puck_hid.cpp pendingQueryCmd).
+const PUCK_HID_FILTERS=[{vendorId:0x28DE,productId:0x1304},{vendorId:0x28DE,productId:0x1305}];
+// scpair.py's CTRL_PIDS. 0x1302 = Steam Controller 2 (the ReversePuck dongle shares it: it answers
+// 0xEE/0xEF/0x95 but not the 0xED bond reads, so its entry here shows no bonds -- it's managed in the
+// Paired-pucks card). 0x1301/0x1303/0x1205 = the other Valve pads scpair supports.
+const CTRL_HID_FILTERS=[{vendorId:0x28DE,productId:0x1302},{vendorId:0x28DE,productId:0x1301},{vendorId:0x28DE,productId:0x1303},{vendorId:0x28DE,productId:0x1205}];
+// The controller keeps its two puck bonds as settings "esb/bond" / "esb/bond_2"; 0xEE stages
+// [name\0][key 8][serial 16], 0xEF commits, and 24 zero bytes wipe a slot. The UI shows them 1-based:
+// Slot 1 = RB and Slot 2 = LB at power-on (README "Pairing").
+const PAIR_BOND_NAMES=["esb/bond","esb/bond_2"];
+let pairPucks=[]; // {id, serial, kind, ifaces:[{dev,rec}], linked:[ifaceIdx]}
+let pairCtrls=[]; // {id, serial, dev, via:null|{puckId,slot}, slots:[rec|null x2], active:-1|0|1, freshReboot:0}
+let pairSeq=1, pairBusy=false;
+const pairSleep=ms=>new Promise(r=>setTimeout(r,ms));
+const pkOf=id=>pairPucks.find(x=>x.id===id);
+function pairText(bytes){ const s=new TextDecoder("latin1").decode(new Uint8Array(bytes)); const z=s.indexOf("\0"); return (z>=0?s.slice(0,z):s).replace(/[^\x20-\x7e]/g,"").trim(); }
+function recName(rec){ return rec?pairText(rec.slice(8,24)):""; }
+function recKeyHex(rec){ return hexEnc(rec.slice(0,8)); }
+// The bond record's 16-byte "serial" field carries the user-facing name (scpair.py's --puck-name /
+// --controller-name convention): printable ASCII, max 15 chars, NUL-padded.
+function ser16(name){
+  const s=String(name==null?"":name).replace(/[^\x20-\x7e]/g,"").slice(0,15), a=[];
+  for(let i=0;i<s.length;i++) a.push(s.charCodeAt(i));
+  while(a.length<16) a.push(0);
+  return a;
+}
+function zstr(s){ const a=[]; for(let i=0;i<s.length;i++) a.push(s.charCodeAt(i)); a.push(0); return a; }
+function randKey(){ const a=new Uint8Array(8); crypto.getRandomValues(a); return Array.from(a); }
+function feBytes(v){ return new Uint8Array(v.buffer||v, v.byteOffset||0, v.byteLength!=null?v.byteLength:v.length); }
+// Chrome may or may not keep the report-id byte at the front of a received feature report (cloneRead has
+// the same check); -1 = this reply is for somebody else's command (Steam polls the same interfaces).
+function feFind(b,cmd){ return b[0]===cmd?0:(b[1]===cmd?1:-1); }
+function feFrame(cmd,pl){ const a=new Uint8Array(63); a[0]=cmd; a[1]=pl?pl.length:0; if(pl) a.set(pl,2); return a; }
+// SET [cmd][len][pl...] sent ONCE, then bare GETs polled until opts.budget. Why not re-send the SET on
+// every retry: on rid 1 a relayed query arms the puck's pendingQueryCmd, and every GET stalls while it is
+// armed (puck_hid.cpp handleGet wraps the transfer to zero length -> Chrome rejects) until the
+// controller's tag-4 answer lands — rf_link.cpp stores that answer and clears pendingQueryCmd. Re-arming
+// before each read guarantees the next GET stalls again, so the answer could never be collected; bare GETs
+// between SETs are what let scpair.py harvest it. The SET is re-sent only when the transfer itself failed,
+// or the reply was for ANOTHER command (ours got displaced). A right-cmd reply that fails opts.check is
+// terminal — a link-down puck answers with a local echo of our payload, and no retry changes its shape.
+// NotFoundError is rethrown so callers can drop a device that went away. opts.timeout races each GET
+// against a timer (a hung control transfer must not freeze the card); opts.onFail(err) reports why.
+async function feQuery(d,rid,cmd,pl,opts){
+  opts=opts||{};
+  const delay=opts.delay||40, budget=opts.budget||(rid===1?2600:700), data=feFrame(cmd,pl);
+  let lastErr=null, sent=false;
+  const t0=Date.now();
+  while(Date.now()-t0<budget){
+    if(!sent){
+      try{
+        if(!d.opened) await d.open();
+        await d.sendFeatureReport(rid,data);
+        sent=true;
+      }catch(e){
+        lastErr=e;
+        if(e&&e.name==="NotFoundError") throw e;
+        await pairSleep(delay);
+        continue;
+      }
+    }
+    try{
+      const p=d.receiveFeatureReport(rid);
+      p.catch(()=>{}); // the timer may win the race; keep a late settle from warning as unhandled
+      const v=await Promise.race([p,pairSleep(opts.timeout||300).then(()=>null)]);
+      if(!v) lastErr=new Error("no reply"); // stall or silence: keep polling bare GETs, never re-SET
+      else{
+        const b=feBytes(v), o=feFind(b,cmd);
+        if(o<0){ lastErr=new Error("reply was for another command"); sent=false; }
+        else if(!opts.check||opts.check(b,o)) return {b,o};
+        else{ lastErr=new Error("reply had an unexpected shape"); break; }
+      }
+    }catch(e){ lastErr=e; if(e&&e.name==="NotFoundError") throw e; }
+    await pairSleep(delay);
+  }
+  if(opts.onFail) opts.onFail(lastErr||new Error("no reply"));
+  return null;
+}
+async function feSet(d,rid,cmd,pl){
+  if(!d.opened) await d.open();
+  await d.sendFeatureReport(rid,feFrame(cmd,pl));
+}
+function pairDead(e){ return !!(e && (e.name==="NotFoundError" || /disconnect/i.test(e.message||""))); }
+// A controller that just got a 0x95 is mid-reboot: its link is down and reads fail for ~20s while it comes
+// back on the air. Don't treat that window as "gone" -- keep the entry so a successful pair/reboot doesn't
+// make it vanish from the list before the link has had a chance to return.
+const pairRecentReboot=c=>!!(c.freshReboot&&Date.now()-c.freshReboot<30000);
+// Coalesce delayed re-syncs: one late pass turns a just-paired controller into a visible wireless row
+// without the user having to hunt for a Refresh button while the reboot settles.
+const pairResyncT={};
+function pairResyncSoon(ms,tag){
+  clearTimeout(pairResyncT[tag]);
+  pairResyncT[tag]=setTimeout(()=>{ pairResyncT[tag]=0; if(!pairBusy) pairRefreshAll().catch(e=>log("pair: re-sync failed — "+(e&&e.message||e))); },ms);
+}
+function setPairStatus(t){ const el=$("#pairStatus"); if(el) el.textContent=t; }
+function pairPuckLabel(pk){ return (pk&&pk.kind&&pk.kind!=="puck"?pk.kind:"puck")+(pk&&pk.serial?" "+pk.serial:""); }
+function pairCtrlLabel(c){
+  if(c.via){ const pk=pkOf(c.via.puckId); return "wireless · via "+pairPuckLabel(pk||{kind:"puck"})+" slot "+(c.via.slot+1)+" · "+(c.serial||"connected controller"); }
+  return "USB · "+(c.serial||"?");
+}
+function pairDropPuck(pk,why){ pairPucks=pairPucks.filter(x=>x!==pk); pairCtrls=pairCtrls.filter(c=>!(c.via&&c.via.puckId===pk.id)); log("pair: dropped "+pairPuckLabel(pk)+" — "+why); }
+function pairDropCtrl(c,why){ pairCtrls=pairCtrls.filter(x=>x!==c); log("pair: dropped controller "+pairCtrlLabel(c)+" — "+why); }
+
+async function pairReadSlotRec(d,onFail){
+  const r=await feQuery(d,2,0xA3,null,{delay:50,check:(b,o)=>b[o+1]===0x18&&b.length>=o+26,onFail});
+  return r?Array.from(r.b.slice(r.o+2,r.o+26)):null;
+}
+async function pairSlotLinked(d){
+  const r=await feQuery(d,2,0xB4,null,{check:(b,o)=>b.length>o+2});
+  return !!(r && r.b[r.o+2]===2);
+}
+// Probe the granted interfaces and fold the device into pairPucks as one puck with its bond slots.
+// Shared by the "Add puck…" picker and the re-attach of previously authorized devices (auto: quiet).
+// Returns whether any bond slot answered.
+async function pairAdoptPucks(picked,auto){
+  // Bond-slot interfaces answer 0xA3 and carry the vendor 0xFF00 collection. Prefer those that ALSO carry
+  // 0x0001 (mouse/keyboard): that is OpenPuck's full slot descriptor, and the preference keeps its
+  // wake-mouse interface out. The official puck's extra vendor-only "control" interface also answers 0xA3
+  // (with zeros) and has no 0x0001 -- when every interface is vendor-only (the official puck's slot
+  // interfaces are) the preference cannot discriminate and the keep-first-4 trim drops the extra the same
+  // way scpair.py simply treats each esb interface as one slot.
+  const all=[];
+  for(const d of picked){
+    if(!d.collections||!d.collections.some(c=>c.usagePage===0xFF00)) continue;
+    all.push(d);
+  }
+  if(all.length<picked.length) log("pair: "+(picked.length-all.length)+" of "+picked.length+" granted interfaces have no vendor collection (wake/boot mouse — expected)");
+  let cand=all.filter(d=>d.collections.some(c=>c.usagePage===0x0001));
+  if(!cand.length) cand=all;
+  const ifaces=[], skipped=[];
+  for(const d of cand){
+    let rec=null, why=null;
+    try{ rec=await pairReadSlotRec(d,e=>{ why=(e&&e.message)||String(e); }); }
+    catch(e){ why=String((e&&e.message)||e); }
+    if(why===null&&rec===null) why="no 0xA3 bond answer";
+    if(why!==null){ skipped.push(why); log("pair: interface skipped — "+why); continue; }
+    ifaces.push({dev:d,rec});
+  }
+  if(!ifaces.length){
+    const detail=skipped.length?("every interface was skipped: "+skipped.join(" · "))
+      :"none of the granted interfaces carried the vendor 0xFF00 collection";
+    if(!auto) setPairStatus("no bond slot answered — "+detail+". Is the puck really in Steam mode (back-4 + A)?"+(dev&&!isDongle?" The panel is also connected to a puck over WebUSB — try Disconnecting it first, then re-add.":""));
+    log("pair: add failed — "+detail);
+    return false;
+  }
+  if(ifaces.length>4){ log("pair: heads-up — "+ifaces.length+" slot-like interfaces answered; keeping the first 4"); ifaces.length=4; }
+  const pk={id:pairSeq++,serial:"",kind:"puck",ifaces,linked:[]};
+  // identity: 0xAE idx 1 = the serial sticker; idx 3 = "OpenPuck <ver>" on OpenPuck vs a bare git hash
+  // on Valve hardware (puck_hid.cpp answers both from the same string table)
+  const s=await feQuery(ifaces[0].dev,2,0xAE,[1],{check:(b,o)=>b.length>o+3});
+  if(s) pk.serial=pairText(Array.from(s.b.slice(s.o+3)));
+  const k=await feQuery(ifaces[0].dev,2,0xAE,[3],{check:(b,o)=>b.length>o+3});
+  const ks=k?pairText(Array.from(k.b.slice(k.o+3))):"";
+  pk.kind=/OpenPuck/i.test(ks)?"OpenPuck":(ifaces[0].dev.productId===0x1305?"Steam Machine":"Valve puck");
+  // the picker can't tell two identical pucks apart: re-adding the same serial refreshes instead of duping
+  const dup=pk.serial&&pairPucks.find(x=>x.serial===pk.serial);
+  const target=dup||pk;
+  if(dup){
+    for(const f of ifaces){ try{ await f.dev.close(); }catch(e){} }
+    log("pair: "+pairPuckLabel(dup)+" was already added — refreshed it");
+  }else{
+    pairPucks.push(pk);
+    log("pair: added "+pairPuckLabel(pk)+" — "+ifaces.length+" bond slot(s)"+(pk.serial?"":" (serial unreadable)"));
+  }
+  if(!auto) setPairStatus("added "+pairPuckLabel(target)+" — reading slots…");
+  // linked[] is what pairSyncAllWireless keys off to surface controllers that are already on the air
+  // through this puck. Probe it NOW: without this a freshly-added puck shows nothing wireless until the
+  // user finds the Refresh button -- and then there are no slot options for those controllers to live on.
+  await pairRefreshPuck(target);
+  await pairCrossCheck(target);
+  if(!auto) setPairStatus("added "+pairPuckLabel(target)+" — "+target.ifaces.length+" slot(s)"+(target.linked.length?", "+target.linked.length+" live":""));
+  return true;
+}
+async function pairAddPuck(){
+  if(pairBusy) return;
+  if(!navigator.hid){ setPairStatus("this browser has no WebHID — use Chrome or Edge"); log("pair: this browser has no WebHID — use Chrome or Edge"); return; }
+  let picked;
+  try{ picked=await navigator.hid.requestDevice({filters:PUCK_HID_FILTERS}); }
+  catch(e){ setPairStatus("picker failed: "+(e&&e.message||e)); log("pair: puck picker failed — "+(e&&e.message||e)); return; }
+  if(!picked||!picked.length){ setPairStatus("nothing was picked — the dialog closed without a selection"); log("pair: puck picker returned no devices"); return; }
+  pairBusy=true; setPairStatus("picked "+picked.length+" interface(s) — probing bond slots…");
+  try{ await pairAdoptPucks(picked,false); }
+  catch(e){ log("pair: "+(e&&e.message||e)); setPairStatus("failed — "+(e&&e.message||e)); }
+  finally{
+    pairBusy=false;
+    try{ await pairSyncAllWireless(); }catch(e){ log("pair: wireless sync failed — "+(e&&e.message||e)); }
+    renderPair();
+  }
+}
+async function pairRefreshPuck(pk){
+  pk.linked=[];
+  for(let i=0;i<pk.ifaces.length;i++){
+    const f=pk.ifaces[i];
+    try{
+      const rec=await pairReadSlotRec(f.dev);
+      if(rec!==null) f.rec=rec;
+      if(await pairSlotLinked(f.dev)) pk.linked.push(i);
+    }catch(e){
+      if(pairDead(e)){ pk.dead=true; pairDropPuck(pk,"went away"); return; }
+      log("pair: "+pairPuckLabel(pk)+" slot "+i+" read failed — "+(e&&e.message||e));
+    }
+  }
+}
+// A controller connected to this puck is manageable THROUGH it: feature-1 writes on the puck's slot
+// interface are relayed over RF and 0xED reads come back via the tag-4 answer -- the wireless path
+// scpair.py uses. Mirror one controller entry per linked slot; drop the ones whose link went down.
+async function pairSyncAllWireless(){
+  for(const c of pairCtrls.slice()){
+    if(!c.via) continue;
+    const pk=pkOf(c.via.puckId);
+    if(!pk||(!pk.linked.includes(c.via.slot)&&!pairRecentReboot(c))){ pairDropCtrl(c,"its puck link went down"); continue; }
+    const ifc=pk.ifaces[c.via.slot];
+    if(!ifc){ pairDropCtrl(c,"its puck slot went away"); continue; }
+    c.dev=ifc.dev;
+    if(!pairRecentReboot(c)) await pairReadCtrl(c);
+  }
+  for(const pk of pairPucks){
+    for(const s of pk.linked){
+      let c=pairCtrls.find(x=>x.via&&x.via.puckId===pk.id&&x.via.slot===s);
+      if(!c){
+        c={id:pairSeq++,serial:"",dev:pk.ifaces[s].dev,via:{puckId:pk.id,slot:s},slots:[null,null],active:-1,freshReboot:0,readFail:false};
+        pairCtrls.push(c);
+        log("pair: controller connected wirelessly to "+pairPuckLabel(pk)+" slot "+s+" — added as a wireless source");
+        await pairReadCtrl(c); // first loop already ran -- read the new entry's bonds now
+      }
+      c.dev=pk.ifaces[s].dev;
+    }
+  }
+}
+async function pairReadCtrl(c){
+  // wireless reads ride the RF relay + the rid-1 stall/poll dance -- be patient (scpair retries the same
+  // way); a pad straight off USB answers in milliseconds.
+  const delay=c.via?60:40, budget=c.via?1500:1000;
+  c.readFail=false;
+  try{
+    const s=await feQuery(c.dev,1,0xAE,[1],{delay,budget,check:(b,o)=>b.length>o+3});
+    if(s) c.serial=pairText(Array.from(s.b.slice(s.o+3)));
+    // which of the controller's two bond slots is currently selected (user/wireless_transport: 2/3)
+    const t=await feQuery(c.dev,1,0xED,zstr("user/wireless_transport"),{delay,budget,check:(b,o)=>b[o+1]===1});
+    c.active=-1;
+    if(t){ const v=t.b[t.o+2]; c.active=(v===2?0:v===3?1:-1); }
+    let answered=0;
+    for(let i=0;i<2;i++){
+      // an esb/bond read answers with len 24 (record) or 0 (empty). A different length means the relay
+      // link was down and the puck echoed our settings name back -- that echo would decode as a garbage
+      // "record", so reject it here and let the row say the read failed instead.
+      const r=await feQuery(c.dev,1,0xED,zstr(PAIR_BOND_NAMES[i]),{delay,budget,check:(b,o)=>(b[o+1]===0||b[o+1]===24)&&b.length>o+1});
+      c.slots[i]=null;
+      if(!r) continue;
+      answered++;
+      if(r.b[r.o+1]>0){
+        const len=Math.min(r.b[r.o+1],24), rec=Array.from(r.b.slice(r.o+2,r.o+2+len));
+        while(rec.length<24) rec.push(0);
+        if(rec.some(x=>x)) c.slots[i]=rec; // all-zero record = empty slot
+      }
+    }
+    // Neither bond read got ANY reply: say so in the row instead of pretending both slots are empty --
+    // an unreadable controller shows no names and (safely) no Move/Rename/Unpair buttons until it answers.
+    if(!answered) c.readFail=true;
+    return true;
+  }catch(e){
+    c.readFail=true;
+    if(pairDead(e)){ pairDropCtrl(c,c.via?"its puck went away":"was unplugged"); return false; }
+    log("pair: controller read failed — "+(e&&e.message||e));
+    return false;
+  }
+}
+// Probe the granted interfaces and fold the device in as a USB controller. Shared by the picker and the
+// re-attach of previously authorized devices (auto: quiet). Returns how many were added.
+async function pairAdoptCtrls(picked,auto){
+  // a pad exposes several HID interfaces; only the vendor one speaks the rid-1 command channel
+  // (0xAE serial read doubles as the probe)
+  let added=0, unreadable=0; const skipped=[];
+  for(const d of picked){
+    if(!d.collections||!d.collections.some(c=>c.usagePage===0xFF00)) continue;
+    let s=null;
+    try{ s=await feQuery(d,1,0xAE,[1],{budget:800,check:(b,o)=>b.length>o+3}); }
+    catch(e){ skipped.push(String((e&&e.message)||e)); continue; }
+    if(!s){ skipped.push("no 0xAE answer"); continue; }
+    const serial=pairText(Array.from(s.b.slice(s.o+3)));
+    if(serial&&pairCtrls.some(x=>!x.via&&x.serial===serial)){ log("pair: controller "+serial+" was already added"); try{ await d.close(); }catch(e){} continue; }
+    const c={id:pairSeq++,serial,dev:d,via:null,slots:[null,null],active:-1,freshReboot:0,readFail:false};
+    pairCtrls.push(c); added++;
+    await pairReadCtrl(c);
+    if(c.readFail) unreadable++;
+    log("pair: added USB controller "+(serial||"?")+(c.readFail?" — bond read failed (re-seat it, then Refresh)":""));
+  }
+  if(!added){
+    if(!auto) setPairStatus("no controller command interface answered"+(skipped.length?" ("+skipped.join(" · ")+")":"")+" — plug the controller in over USB and retry");
+    log("pair: no controller command interface answered — plug the controller in over USB");
+  }else if(!auto) setPairStatus("added "+added+" controller(s)"+(unreadable?" — "+unreadable+" unreadable, hit Refresh once it answers":"")+(skipped.length?"; "+skipped.length+" interface(s) skipped":""));
+  return added;
+}
+async function pairAddCtrl(){
+  if(pairBusy) return;
+  if(!navigator.hid){ setPairStatus("this browser has no WebHID — use Chrome or Edge"); log("pair: this browser has no WebHID — use Chrome or Edge"); return; }
+  let picked;
+  try{ picked=await navigator.hid.requestDevice({filters:CTRL_HID_FILTERS}); }
+  catch(e){ setPairStatus("picker failed: "+(e&&e.message||e)); log("pair: controller picker failed — "+(e&&e.message||e)); return; }
+  if(!picked||!picked.length){ setPairStatus("nothing was picked — the dialog closed without a selection"); return; }
+  pairBusy=true; setPairStatus("picked "+picked.length+" interface(s) — probing…");
+  try{ await pairAdoptCtrls(picked,false); }
+  catch(e){ log("pair: "+(e&&e.message||e)); setPairStatus("failed — "+(e&&e.message||e)); }
+  finally{ pairBusy=false; renderPair(); }
+}
+// The browser remembers picker authorizations, so previously added pucks/controllers re-attach WITHOUT
+// the dialog: on page load, on "Refresh all", and on hot-plug (the "connect" event). Chrome hands out
+// one HIDDevice per interface, so group by (VID,PID,serial) -- one physical puck answers with several.
+// Devices that don't respond (unplugged, wrong mode) are skipped; if nothing re-attached but something
+// WAS authorized, the status hint says so. Explicitly removed devices (pairRemoved) are never re-added
+// automatically.
+const pairRemoved=new Set();
+const devKey=d=>d.vendorId+":"+d.productId+":"+(d.serialNumber||"");
+async function pairAutoScan(reentrant){
+  if(!navigator.hid||(pairBusy&&!reentrant)) return;
+  let ds=[];
+  try{ ds=await navigator.hid.getDevices(); }catch(e){ return; }
+  const byId=(d,f)=>f.vendorId===d.vendorId&&f.productId===d.productId;
+  const groups=[];
+  for(const d of ds){
+    if(!d.collections||!d.collections.some(c=>c.usagePage===0xFF00)) continue; // wake/boot mouse
+    const puck=PUCK_HID_FILTERS.some(f=>byId(d,f));
+    const ctrl=!puck&&CTRL_HID_FILTERS.some(f=>byId(d,f));
+    if(!puck&&!ctrl) continue;
+    const key=devKey(d);
+    if(pairRemoved.has(key)) continue;
+    let g=groups.find(g=>g.key===key);
+    if(!g) groups.push(g={key,puck,devs:[]});
+    g.devs.push(d);
+  }
+  if(!groups.length) return;
+  if(!reentrant) pairBusy=true;
+  let pucks=0, ctrls=0, silent=0;
+  try{
+    for(const g of groups){
+      let ok=false;
+      try{
+        if(g.puck) ok=await pairAdoptPucks(g.devs,true);
+        else{
+          let s=null, sd=null;
+          for(const d of g.devs){
+            try{ s=await feQuery(d,1,0xAE,[1],{budget:800,check:(b,o)=>b.length>o+3}); }catch(e){}
+            if(s){ sd=d; break; }
+          }
+          // 28DE:1302 is shared by a real Steam Controller and the ReversePuck dongle. A 0xED
+          // settings read tells them apart: a real pad answers esb/bond with its VALUE length
+          // (0 empty / 24 record -- the shape pairReadCtrl trusts), the dongle answers with a
+          // [cmd][declared len] echo (9/11). No value-length answer -> not a pad; the dongle is
+          // managed in the Paired pucks card, so skip it instead of showing a bondless row.
+          if(s&&sd.productId===0x1302){
+            let real=null;
+            try{ real=await feQuery(sd,1,0xED,zstr(PAIR_BOND_NAMES[0]),{budget:900,check:(b,o)=>(b[o+1]===0||b[o+1]===24)&&b.length>o+1}); }catch(e){}
+            if(!real){ log("pair: auto-scan skipped 28DE:1302 — no bond value (ReversePuck dongle? managed in the Paired pucks card)"); continue; }
+          }
+          if(s) ok=await pairAdoptCtrls(g.devs,true);
+        }
+      }catch(e){ if(!pairDead(e)) log("pair: auto-scan "+(g.puck?"puck":"controller")+" failed — "+(e&&e.message||e)); }
+      if(ok){ if(g.puck) pucks++; else ctrls++; } else silent++;
+    }
+  }finally{
+    if(!reentrant) pairBusy=false;
+    if(pucks||ctrls){
+      setPairStatus("re-attached from browser memory: "+pucks+" puck(s), "+ctrls+" controller(s)");
+      log("pair: auto-scan re-attached "+pucks+" puck(s), "+ctrls+" controller(s)");
+      try{ await pairSyncAllWireless(); }catch(e){}
+    }else if(silent){
+      setPairStatus(silent+" previously authorized device(s) didn't answer — plug them in (puck: Steam mode) and hit Refresh all");
+    }
+    renderPair();
+  }
+}
+// Hot-plug: plugging in a previously authorized device fires "connect" (once per interface), so debounce
+// into a re-scan; a scan that lands while another action holds the bus retries once after it frees up.
+let hidScanT=0;
+if(navigator.hid) navigator.hid.addEventListener("connect",()=>{
+  clearTimeout(hidScanT);
+  hidScanT=setTimeout(()=>{
+    const run=()=>pairAutoScan().catch(e=>log("pair: auto-scan failed — "+(e&&e.message||e)));
+    if(pairBusy) setTimeout(run,2000); else run();
+  },600);
+});
+async function pairGo(){
+  if(pairBusy) return;
+  const pk=pairPucks.find(x=>String(x.id)===$("#pairPuck").value);
+  if(!pk){ setPairStatus("add a puck first"); return; }
+  let slot=$("#pairSlot").value;
+  if(slot==="auto"){
+    slot=pk.ifaces.findIndex(f=>!f.rec);
+    if(slot<0){ setPairStatus("all four puck slots are used — unpair one, or pick a slot to overwrite"); return; }
+  }else slot=+slot;
+  const c=pairCtrls.find(x=>String(x.id)===$("#pairCtrl").value);
+  if(!c){ setPairStatus("add or pick a controller first"); return; }
+  let cs=$("#pairCtrlSlot").value;
+  if(cs==="auto"){
+    cs=c.slots.findIndex(r=>!r);
+    if(cs<0){ setPairStatus("both controller slots are used — unpair one side, or pick a slot to overwrite"); return; }
+  }else cs=+cs;
+  // a fresh random key every time; the bond-record names default to each device's serial
+  // (the per-slot Rename buttons re-name them afterwards)
+  const key=randKey(), cname=c.serial||"", pname=pk.serial||"";
+  if(!confirm("Pair controller "+(c.serial||"(unknown serial)")+(c.via?" (wireless, via "+pairPuckLabel(pkOf(c.via.puckId))+")":" over USB")
+    +"\nto "+pairPuckLabel(pk)+", slot "+slot+".\n\nController name: "+(cname||"(none)")
+    +"\nPuck name: "+(pname||"(none)")
+    +"\nPairing key: "+hexEnc(key)+" (random)"
+    +"\n\nThe puck stores the pairing, the controller stores it back, then the controller reboots into wireless."
+    +(c.via?"":"\n\nKeep the controller plugged in until it finishes."))) return;
+  pairBusy=true; setPairStatus("pairing…");
+  try{
+    // 1) puck side: 0xA2 writes the slot's record (Steam's own pairing write), verified by reading it back
+    const rec=[...key,...ser16(cname)];
+    await feSet(pk.ifaces[slot].dev,2,0xA2,rec);
+    await pairSleep(80);
+    const back=await pairReadSlotRec(pk.ifaces[slot].dev);
+    const ok=back&&rec.every((x,i)=>x===back[i]);
+    log("pair: "+pairPuckLabel(pk)+" slot "+slot+" <- controller "+(cname||c.serial||"?")+" key "+hexEnc(key)+(ok?" (verified)":" (readback MISMATCH — re-read to confirm)"));
+    // 2) controller side: 0xEE stages the bond under esb/bond[_2], 0xEF commits. Direct over USB, or
+    //    wirelessly through the puck's feature-1 relay when the controller is already on a puck.
+    const nm=zstr(PAIR_BOND_NAMES[cs]);
+    await feSet(c.dev,1,0xEE,[...nm,...key,...ser16(pname)]);
+    await pairSleep(80);
+    await feSet(c.dev,1,0xEF,nm);
+    await pairSleep(150);
+    // 3) reboot into wireless (magic 0x52AF27A4) so it picks up the new bond -- same tail as scpair/pairtui
+    await feSet(c.dev,1,0x95,[0x52,0xAF,0x27,0xA4]);
+    c.freshReboot=Date.now();
+    setPairStatus("paired — controller rebooting into wireless");
+    log("pair: done — "+pairPuckLabel(pk)+" slot "+slot+" <-> controller slot "+(cs+1)+" (key "+hexEnc(key)+")");
+    if(c.via) log("pair: to join the NEW puck first, power-cycle the controller holding RB (slot 1) or LB (slot 2) + A + Steam");
+    else log("pair: the controller is rebooting into wireless — it may drop off USB");
+  }catch(e){
+    log("pair FAILED — "+(e&&e.message||e)); setPairStatus("failed — "+(e&&e.message||e));
+    if(pairDead(e)){ if(c.via){ const pk2=pkOf(c.via.puckId); if(pk2) pairDropPuck(pk2,"went away"); } else pairDropCtrl(c,"was unplugged"); }
+  }finally{
+    pairBusy=false;
+    await pairRefreshAll().catch(e=>log("pair: post-pair refresh failed — "+(e&&e.message||e)));
+    setPairStatus(c.via?"paired — the controller is rebooting into wireless":"paired — the controller is rebooting; it may drop off USB");
+    // Reboot + re-link takes ~10-25s; one late re-sync turns "paired" into a visible wireless row
+    // without the user having to find a Refresh button.
+    pairResyncSoon(15000,"pair");
+  }
+}
+async function pairRenamePuckSlot(pk,i){
+  if(pairBusy) return;
+  const rec=pk.ifaces[i].rec;
+  if(!rec){ setPairStatus("slot "+i+" is empty"); return; }
+  const name=prompt("Name for the controller in "+pairPuckLabel(pk)+" slot "+i+" (max 15 chars):",recName(rec));
+  if(name===null) return;
+  pairBusy=true;
+  try{
+    await feSet(pk.ifaces[i].dev,2,0xA2,[...rec.slice(0,8),...ser16(name)]);
+    log("pair: renamed "+pairPuckLabel(pk)+" slot "+i+" -> "+(name||"(none)"));
+    await pairRefreshPuck(pk);
+  }catch(e){ log("pair: rename failed — "+(e&&e.message||e)); if(pairDead(e)){ pk.dead=true; pairDropPuck(pk,"went away"); } }
+  finally{ pairBusy=false; renderPair(); }
+}
+async function pairUnpairPuckSlot(pk,i){
+  if(pairBusy) return;
+  if(!confirm("Unpair "+pairPuckLabel(pk)+" slot "+i+" ("+(recName(pk.ifaces[i].rec)||"empty")+")?\n\nThis clears the PUCK's side only — the controller still remembers this puck. Unpair it on the controller too to forget it completely.")) return;
+  pairBusy=true;
+  try{
+    await feSet(pk.ifaces[i].dev,2,0xA2,new Array(24).fill(0)); // 24 zero bytes = clear (scpair's write-puck)
+    log("pair: cleared "+pairPuckLabel(pk)+" slot "+i);
+    await pairRefreshPuck(pk); await pairSyncAllWireless();
+  }catch(e){ log("pair: unpair failed — "+(e&&e.message||e)); if(pairDead(e)){ pk.dead=true; pairDropPuck(pk,"went away"); } }
+  finally{ pairBusy=false; renderPair(); }
+}
+async function pairRenameCtrlSlot(c,i){
+  if(pairBusy) return;
+  const rec=c.slots[i];
+  if(!rec){ setPairStatus("controller slot "+(i+1)+" is empty"); return; }
+  const name=prompt("Name for this puck in the controller's slot "+(i+1)+" (max 15 chars):",recName(rec));
+  if(name===null) return;
+  pairBusy=true;
+  try{
+    const nm=zstr(PAIR_BOND_NAMES[i]);
+    await feSet(c.dev,1,0xEE,[...nm,...rec.slice(0,8),...ser16(name)]);
+    await pairSleep(60);
+    await feSet(c.dev,1,0xEF,nm);
+    log("pair: renamed controller slot "+(i+1)+" puck -> "+(name||"(none)"));
+    if(!pairRecentReboot(c)) await pairReadCtrl(c);
+  }catch(e){ log("pair: rename failed — "+(e&&e.message||e)); if(pairDead(e)) pairDropCtrl(c,"went away"); }
+  finally{ pairBusy=false; renderPair(); }
+}
+async function pairUnpairCtrlSlot(c,i){
+  if(pairBusy) return;
+  if(!confirm("Unpair controller slot "+(i+1)+" ("+(recName(c.slots[i])||"empty")+")?\n\nThis clears the CONTROLLER's side only — the puck still lists this controller. Unpair it on the puck too to forget it completely.")) return;
+  pairBusy=true;
+  try{
+    const nm=zstr(PAIR_BOND_NAMES[i]);
+    await feSet(c.dev,1,0xEE,[...nm,...new Array(24).fill(0)]); // 24 zero bytes = wipe (scpair's write-controller)
+    await pairSleep(60);
+    await feSet(c.dev,1,0xEF,nm);
+    log("pair: cleared controller slot "+(i+1));
+    if(!pairRecentReboot(c)) await pairReadCtrl(c);
+  }catch(e){ log("pair: unpair failed — "+(e&&e.message||e)); if(pairDead(e)) pairDropCtrl(c,"went away"); }
+  finally{ pairBusy=false; renderPair(); }
+}
+// "Move around the order of pairing on the controller": swap the two esb/bond records, so the puck in
+// slot 1 becomes slot 2 and vice versa. An empty partner is written as 24 zero bytes (= wipe), so this
+// also moves an empty slot out of the way. The controller applies it on its next connection; the Reboot
+// button (or a power cycle) makes it immediate.
+async function pairSwapCtrlSlots(c,from){
+  if(pairBusy) return;
+  const to=1-from, a=c.slots[from], b=c.slots[to];
+  if(!a&&!b){ setPairStatus("both controller slots are empty"); return; }
+  if(!confirm("Move controller slot "+(from+1)+" ("+(recName(a)||"empty")+") to slot "+(to+1)+"?\n\nThe two controller bond slots swap places"+(b?" (slot "+(to+1)+", "+(recName(b)||"unnamed")+", moves to slot "+(from+1)+")":"")+".\n\nThe controller applies this on its next connection — reboot it afterwards to take effect immediately.")) return;
+  pairBusy=true;
+  try{
+    for(const pair of [[to,a],[from,b]]){
+      const nm=zstr(PAIR_BOND_NAMES[pair[0]]);
+      await feSet(c.dev,1,0xEE,[...nm,...(pair[1]||new Array(24).fill(0))]);
+      await pairSleep(60);
+      await feSet(c.dev,1,0xEF,nm);
+      await pairSleep(60);
+    }
+    log("pair: swapped controller slots — "+(recName(a)||"empty")+" (slot "+(from+1)+") <-> "+(recName(b)||"empty")+" (slot "+(to+1)+"); reboot the controller to apply");
+    if(!pairRecentReboot(c)) await pairReadCtrl(c);
+  }catch(e){ log("pair: swap failed — "+(e&&e.message||e)); if(pairDead(e)) pairDropCtrl(c,"went away"); }
+  finally{ pairBusy=false; renderPair(); }
+}
+async function pairRebootCtrl(c){
+  if(pairBusy) return;
+  const wireless=!!c.via;
+  if(!confirm("Reboot controller "+(c.serial||"?")+" (slot "+(c.active>=0?c.active+1:"?")+" selected)?\n\nIt drops its connection and comes back "+(wireless?"on the air":"over USB")+".")) return;
+  pairBusy=true;
+  try{
+    await feSet(c.dev,1,0x95,wireless?[0x52,0xAF,0x27,0xA4]:[]); // magic = reboot into wireless (scpair type 3)
+    c.freshReboot=Date.now();
+    log("pair: reboot sent to controller "+(c.serial||"?")+(wireless?" (into wireless)":""));
+    setPairStatus("controller rebooting…");
+    pairResyncSoon(20000,"reboot");
+  }catch(e){ log("pair: reboot failed — "+(e&&e.message||e)); if(pairDead(e)) pairDropCtrl(c,"went away"); }
+  finally{ pairBusy=false; renderPair(); }
+}
+async function pairRemovePuck(pk){
+  for(const f of pk.ifaces){ pairRemoved.add(devKey(f.dev)); try{ await f.dev.close(); }catch(e){} }
+  pairDropPuck(pk,"removed by user"); renderPair();
+}
+async function pairRemoveCtrl(c){
+  // wireless rows are synthesized from the puck's linked slots -- only a genuinely USB-added controller
+  // may keep its device key out of the auto-scan
+  if(!c.via&&c.dev) pairRemoved.add(devKey(c.dev));
+  try{ await c.dev.close(); }catch(e){}
+  pairDropCtrl(c,"removed by user"); renderPair();
+}
+async function pairRefreshAll(){
+  if(pairBusy) return;
+  pairBusy=true; setPairStatus("refreshing…");
+  try{
+    for(const pk of pairPucks.slice()) await pairRefreshPuck(pk);
+    await pairSyncAllWireless();
+    for(const c of pairCtrls.slice()) if(!c.via&&!pairRecentReboot(c)) await pairReadCtrl(c);
+    setPairStatus("");
+    await pairAutoScan(true); // also picks up devices authorized since the page loaded; sets its own status
+  }finally{ pairBusy=false; renderPair(); }
+}
+// If this puck IS the one the panel is connected to over WebUSB, its 0x09 bond export is ground truth for
+// slot order: Chrome grants one HIDDevice per interface in enumeration order and the panel treats that as
+// the slot order, but the export isn't an assumption. Reconcile when they disagree. Best effort: silently
+// skips on firmware too old for 0x09, a serial mismatch, or a puck that isn't the connected one.
+async function pairCrossCheck(pk){
+  if(!dev||isDongle||!pk.serial) return;
+  const usb=(dev.serialNumber||"").replace(/[CL]$/,""); // debug-CDC / lizard boots suffix the USB serial
+  if(usb!==pk.serial) return;
+  backupBusy=true; await waitIdle();
+  let slots=null;
+  try{ slots=await openPuckSlots(); }catch(e){}
+  finally{ backupBusy=false; }
+  if(!slots) return;
+  const keyOf=r=>r?hexEnc(r.slice(0,8)):null;
+  const hk=pk.ifaces.map(f=>keyOf(f.rec)), wk=slots.map(keyOf);
+  const sorted=a=>a.filter(Boolean).sort().join(",");
+  if(sorted(hk)!==sorted(wk)){
+    log("pair: warning — the WebUSB bond export of the connected OpenPuck doesn't match this puck's WebHID view; re-add it (did the picker grab the other puck?)");
+    return;
+  }
+  if(hk.join()===wk.join()) return; // already in order
+  const used=[false,false,false,false], nf=[null,null,null,null];
+  for(let i=0;i<4;i++){
+    if(!wk[i]) continue;
+    const j=hk.findIndex((k,jj)=>k===wk[i]&&!used[jj]);
+    if(j>=0){ used[j]=true; nf[i]=pk.ifaces[j]; }
+  }
+  let cur=0;
+  for(let i=0;i<4;i++) if(!nf[i]){ while(cur<4&&used[cur]) cur++; if(cur<4){ nf[i]=pk.ifaces[cur]; used[cur]=true; } }
+  // a puck that probed fewer interfaces than the export has slots leaves trailing nulls -- drop them
+  pk.ifaces=nf.filter(Boolean);
+  // wireless entries reference their puck slot by index -- the reshuffle moved it; repoint by device identity
+  // or their relay writes would land on the wrong interface (and the wrong controller)
+  for(const c of pairCtrls){
+    if(!c.via||c.via.puckId!==pk.id) continue;
+    const j=pk.ifaces.findIndex(f=>f.dev===c.dev);
+    if(j>=0) c.via.slot=j; else pairDropCtrl(c,"its puck slot went away");
+  }
+  // link state is indexed by iface position -- re-probe after the reshuffle
+  pk.linked=[];
+  for(let i=0;i<pk.ifaces.length;i++){ try{ if(await pairSlotLinked(pk.ifaces[i].dev)) pk.linked.push(i); }catch(e){} }
+  log("pair: reconciled slot order with the WebUSB bond export (interface order differed)");
+}
+
+function pairBtn(text,cls,fn,title){
+  const b=document.createElement("button");
+  b.textContent=text; if(cls) b.className=cls; if(title) b.title=title;
+  b.onclick=fn; return b;
+}
+function renderPair(){
+  const pl=$("#pairPuckList"), cl=$("#pairCtrlList");
+  if(!pl||!cl) return;
+  pl.innerHTML="";
+  if(!pairPucks.length) pl.innerHTML='<p class="note">No pucks added yet — "Add puck…" picks a Valve puck, OpenPuck or Steam Machine receiver over WebHID. Works alongside the WebUSB session.'
+    +(dev&&!isDongle?' The panel is talking to <strong>'+(dev.serialNumber||"a puck")+'</strong> over WebUSB right now — click "Add puck…" and pick that same puck in the dialog; a controller connected to it wirelessly then shows up below on its own.':"")+"</p>";
+  for(const pk of pairPucks){
+    const used=pk.ifaces.filter(f=>f.rec).length, free=pk.ifaces.length-used;
+    const head=document.createElement("div"); head.className="pair-row";
+    head.innerHTML='<span class="pill '+(pk.linked.length?"up":"mut")+'" title="'+(pk.linked.length?pk.linked.length+" slot link(s) up":"no controller linked")+'">'+(pk.linked.length?pk.linked.length+" live":"idle")+"</span>"
+      +'<span class="pill '+(free?"free":"mut")+'" title="puck bond slots in use">'+used+"/"+pk.ifaces.length+" paired"+(free?" · "+free+" free":" · full")+"</span>"
+      +'<div class="grow"><div class="ttl">'+escHtml(pk.kind||"puck")+(pk.serial?" · "+escHtml(pk.serial):"")+"</div>"
+      +'<div class="note">names live in each slot record\'s serial field</div></div>';
+    head.appendChild(pairBtn("Refresh",null,async()=>{ if(pairBusy) return; pairBusy=true; try{ await pairRefreshPuck(pk); await pairSyncAllWireless(); }finally{ pairBusy=false; renderPair(); } }));
+    head.appendChild(pairBtn("Remove","danger",()=>pairRemovePuck(pk)));
+    pl.appendChild(head);
+    for(let i=0;i<pk.ifaces.length;i++){
+      const f=pk.ifaces[i], rec=f.rec;
+      const row=document.createElement("div"); row.className="pair-row sub";
+      row.innerHTML=(pk.linked.includes(i)?'<span class="pill up">live</span>':'')
+        +'<div class="grow"><span class="ttl">Slot '+i+"</span> — "+(rec?escHtml(recName(rec)||"(unnamed)"):'<span class="note">empty</span>')
+        +(rec?' <span class="pair-key">key '+recKeyHex(rec)+"</span>":"")+"</div>";
+      if(rec){
+        row.appendChild(pairBtn("Rename",null,()=>pairRenamePuckSlot(pk,i)));
+        row.appendChild(pairBtn("Unpair","danger",()=>pairUnpairPuckSlot(pk,i)));
+      }
+      pl.appendChild(row);
+    }
+  }
+  cl.innerHTML="";
+  if(!pairCtrls.length) cl.innerHTML='<p class="note">No controllers yet — plug one in over USB; controllers added here before re-attach on their own (the first add needs "Add USB controller…"), or add a puck it\'s already connected to and it shows up as a wireless source.</p>';
+  for(const c of pairCtrls){
+    const used=c.slots.filter(Boolean).length;
+    const head=document.createElement("div"); head.className="pair-row";
+    head.innerHTML='<span class="pill '+(c.via?"up":"mut")+'">'+(c.via?"wireless":"USB")+"</span>"
+      +'<span class="pill '+(c.readFail?"dn":used<2?"free":"mut")+'" title="controller bond slots in use">'+used+"/2 paired</span>"
+      +'<div class="grow"><div class="ttl">'+escHtml(c.serial||"(unknown serial)")+"</div>"
+      +'<div class="note">'+escHtml(c.via?("connected via "+pairPuckLabel(pkOf(c.via.puckId))+" slot "+(c.via.slot+1)):"plugged in over USB")+(c.active>=0?" · slot "+(c.active+1)+" selected":"")+(c.readFail?' · <b>bond read failed</b> — '+(c.via?"wake the controller (Steam button) and hit Refresh":"re-seat it and hit Refresh"):"")+"</div></div>";
+    head.appendChild(pairBtn("Refresh",null,async()=>{ if(pairBusy) return; pairBusy=true; try{ await pairReadCtrl(c); }finally{ pairBusy=false; renderPair(); } }));
+    head.appendChild(pairBtn("Reboot",null,()=>pairRebootCtrl(c),c.via?"Reboot the controller into its wireless connection":"Reboot the controller"));
+    head.appendChild(pairBtn("Remove","danger",()=>pairRemoveCtrl(c)));
+    cl.appendChild(head);
+    for(let i=0;i<2;i++){
+      const rec=c.slots[i];
+      const row=document.createElement("div"); row.className="pair-row sub";
+      row.innerHTML=(c.active===i?'<span class="pill up">selected</span>':'')
+        +'<div class="grow"><span class="ttl">Slot '+(i+1)+"</span> — "+(rec?escHtml(recName(rec)||"(unnamed puck)"):c.readFail?'<span class="note">couldn\'t read — hit Refresh once the controller answers</span>':'<span class="note">empty</span>')
+        +(rec?' <span class="pair-key">key '+recKeyHex(rec)+"</span>":"")+"</div>";
+      if(rec){
+        row.appendChild(pairBtn("Move to slot "+(2-i),null,()=>pairSwapCtrlSlots(c,i),"Swap this pairing with the other controller slot (reorder which puck is slot 1 / slot 2)"));
+        row.appendChild(pairBtn("Rename",null,()=>pairRenameCtrlSlot(c,i)));
+        row.appendChild(pairBtn("Unpair","danger",()=>pairUnpairCtrlSlot(c,i)));
+      }
+      cl.appendChild(row);
+    }
+  }
+  pairFillForm();
+}
+function pairFillForm(){
+  const ps=$("#pairPuck"), sl=$("#pairSlot"), cs=$("#pairCtrl"), cs2=$("#pairCtrlSlot");
+  if(!ps||!sl||!cs||!cs2) return;
+  const keepS=sl.value, keepC=cs.value, keepCS=cs2.value, prevP=ps.value;
+  ps.innerHTML="";
+  if(!pairPucks.length){ const o=document.createElement("option"); o.value=""; o.textContent="— add a puck first —"; o.disabled=true; ps.appendChild(o); }
+  for(const pk of pairPucks){ const o=document.createElement("option"); o.value=String(pk.id); o.textContent=pairPuckLabel(pk); ps.appendChild(o); }
+  if(prevP&&[...ps.options].some(o=>o.value===prevP&&!o.disabled)) ps.value=prevP;
+  const pk=ps.value?pkOf(+ps.value):null;
+  sl.innerHTML="";
+  { const o=document.createElement("option"); o.value="auto";
+    const free=pk?pk.ifaces.filter(f=>!f.rec).length:0;
+    o.textContent="First free slot"+(pk?(free?" — "+free+" free":" — all used"):"");
+    sl.appendChild(o); }
+  if(pk) for(let i=0;i<pk.ifaces.length;i++){
+    const o=document.createElement("option"); o.value=String(i);
+    o.textContent="Slot "+i+(pk.ifaces[i].rec?" (used: "+(recName(pk.ifaces[i].rec)||"unnamed")+")":" (free)");
+    sl.appendChild(o);
+  }
+  if(keepS&&[...sl.options].some(o=>o.value===keepS)) sl.value=keepS;
+  cs.innerHTML="";
+  if(!pairCtrls.length){ const o=document.createElement("option"); o.value=""; o.textContent="— add a controller first —"; o.disabled=true; cs.appendChild(o); }
+  for(const c of pairCtrls){ const o=document.createElement("option"); o.value=String(c.id); o.textContent=pairCtrlLabel(c); cs.appendChild(o); }
+  if(keepC&&[...cs.options].some(o=>o.value===keepC)) cs.value=keepC;
+  const c=cs.value?pairCtrls.find(x=>String(x.id)===cs.value):null;
+  cs2.innerHTML="";
+  { const o=document.createElement("option"); o.value="auto";
+    const free=c?c.slots.filter(r=>!r).length:0;
+    o.textContent="First free slot"+(c?(free?" — "+free+" free":" — both used"):"");
+    cs2.appendChild(o); }
+  if(c) for(let i=0;i<2;i++){
+    const o=document.createElement("option"); o.value=String(i);
+    o.textContent="Slot "+(i+1)+(c.slots[i]?" (used: "+(recName(c.slots[i])||"unnamed")+")":" (free)");
+    cs2.appendChild(o);
+  }
+  if(keepCS&&[...cs2.options].some(o=>o.value===keepCS)) cs2.value=keepCS;
+  const go=$("#pairGo"); if(go) go.disabled=!pk||!c||pairBusy;
 }
 async function setField(field,value){
   await send([0x02, field, value&0xff]); const p=await readBlob(); if(p) applyBlob(p);
@@ -2209,6 +3577,20 @@ async function loadReleases(force){
 $("#relRefresh").onclick=()=>loadReleases(true);
 
 // ---- top-level tabs ----
+// Panes are addressable by hash (#controller / #pairing / #update) so any tab can be deep-linked or
+// reopened after a reload. hashchange is the single applier; clicks and the beta redirect just move it.
+const TAB_HASH={tabMain:"controller",tabPair:"pairing",tabUpdate:"update"};
+const TAB_BY_HASH=Object.fromEntries(Object.entries(TAB_HASH).map(([k,v])=>[v,k]));
+let mainTabId="tabMain";
+function applyTab(id,push){
+  if(!TAB_HASH[id]) return;
+  mainTabId=id;
+  for(const x of document.querySelectorAll("#mainTabs .slot-tab")) x.classList.toggle("active",x.dataset.tab===id);
+  for(const pid of ["tabMain","tabPair","tabUpdate"]) $("#"+pid).classList.toggle("hide", id!==pid);
+  if(id==="tabUpdate") loadReleases(false); // lazy: first visit fetches the list
+  if(push&&location.hash!=="#"+TAB_HASH[id]) location.hash=TAB_HASH[id];
+}
+function tabAllowed(id){ return !(id==="tabUpdate"&&!BETA_UI); }
 for(const t of document.querySelectorAll("#mainTabs .slot-tab")){
   t.onclick=async()=>{
     if(t.dataset.tab==="tabUpdate" && !BETA_UI){
@@ -2222,19 +3604,35 @@ for(const t of document.querySelectorAll("#mainTabs .slot-tab")){
       if(ok){
         const u=new URL(location.href);
         u.searchParams.set("beta","true");
+        u.hash="update"; // land back on the tab they asked for once beta is on
         location.href=u.toString();
       }
       return;
     }
-    for(const x of document.querySelectorAll("#mainTabs .slot-tab")) x.classList.toggle("active",x===t);
-    $("#tabMain").classList.toggle("hide", t.dataset.tab!=="tabMain");
-    $("#tabUpdate").classList.toggle("hide", t.dataset.tab!=="tabUpdate");
-    if(t.dataset.tab==="tabUpdate") loadReleases(false); // lazy: first visit fetches the list
+    applyTab(t.dataset.tab,true);
   };
 }
+window.addEventListener("hashchange",()=>{
+  const id=TAB_BY_HASH[location.hash.slice(1)];
+  if(!id||id===mainTabId||!tabAllowed(id)) return;
+  applyTab(id,false);
+});
+{ const h0=TAB_BY_HASH[location.hash.slice(1)]; if(h0&&tabAllowed(h0)) applyTab(h0,false); }
 $("#backupExport").onclick=exportBackup;
 $("#backupImport").onclick=()=>$("#backupFile").click();
 $("#backupFile").onchange=async(e)=>{ const f=e.target.files[0]; if(f) await importBackup(f); e.target.value=""; };
+$("#cloneRead").onclick=cloneRead;
+$("#cloneWrite").onclick=cloneWrite;
+$("#cloneForget").onclick=()=>{ localStorage.removeItem(CLONE_KEY); cloneRender(); };
+cloneRender();
+$("#pairAddPuck").onclick=pairAddPuck;
+$("#pairRefresh").onclick=()=>{ pairRefreshAll().catch(e=>log("pair: refresh failed — "+(e&&e.message||e))); };
+$("#pairAddCtrl").onclick=pairAddCtrl;
+$("#pairGo").onclick=pairGo;
+$("#pairPuck").onchange=pairFillForm;
+$("#pairCtrl").onchange=pairFillForm;
+renderPair();
+pairAutoScan().catch(e=>log("pair: auto-scan failed — "+(e&&e.message||e))); // re-attach previously authorized devices without the picker
 $("#capDl").onclick=downloadCap;
 $("#capStart").onclick=startCapture;
 $("#capStop").onclick=stopCapture;
@@ -2297,6 +3695,7 @@ $("#wipeBoard").onclick=async()=>{
   log("FULL BOARD WIPE sent — the board is erasing firmware + all data (~15–20 s), then reboots as a blank UF2 drive. Flash OpenPuck (.uf2) to restore it.");
 };
 $("#persistMode").onclick=()=>{ const on=$("#persistMode").classList.contains("active"); setField(16, on?0:1); };
+$("#isMachineInternal").onclick=async()=>{ const on=$("#isMachineInternal").classList.contains("active"); await setField(29, on?0:1); };
 // Connection tuning: post-connect haptic block on (field 27) + seconds (field 28). (poll RX window is fixed.)
 for(const id of ["mDiv","mFric"]){
   const field={mDiv:1,mFric:2}[id];
@@ -2308,6 +3707,8 @@ $("#rumbleTest").onclick=async()=>{ if(dev){ await send([0x16]); log("test rumbl
 $("#rumbleStyle").addEventListener("change", ()=>setField(39, +$("#rumbleStyle").value));
 $("#rumbleScale").addEventListener("change", ()=>setField(22, (+$("#rumbleScale").value)/2));
 $("#swGyroMap").addEventListener("change", ()=>setField(38, +$("#swGyroMap").value));
+$("#rfSurvey").onclick=()=>manualSurveyRf();
+$("#rfBuilder").onclick=()=>manualJournalBuilderRf();
 for(const sel of document.querySelectorAll("select.chord")){
   sel.addEventListener("change", ()=>setField(CHORD_FIELD[+sel.dataset.i], +sel.value));
 }
@@ -2316,14 +3717,220 @@ for(const sel of document.querySelectorAll("select.chordD")){
 }
 for(const b of document.querySelectorAll(".modebtn")){
   b.onclick=()=>{ const m=+b.dataset.mode;
-    const clean=(m===7||m===8||m===9);
-    const msg="Switch to "+MODE_NAMES[m]+"? The copycat will reboot."+(clean?"\n\nNOTE: the game/clean PlayStation modes (and PS3) drop WebUSB + host-wake, so THIS PANEL WILL DISCONNECT and can't reach the device while it's in this mode. To get back, chord on the controller: hold all four back paddles (L4+R4+L5+R5) + A to return to Steam mode. The back4+D-pad chords are how you get back INTO these modes without the panel — check their assignments in the chords card first.":"");
+    const clean=(m===7||m===8||m===9||m===13);
+    const msg="Switch to "+MODE_NAMES[m]+"? The copycat will reboot."+(clean?"\n\nNOTE: the game/clean PlayStation modes (and PS3 / PS5 console) drop WebUSB + host-wake, so THIS PANEL WILL DISCONNECT and can't reach the device while it's in this mode. To get back, chord on the controller: hold all four back paddles (L4+R4+L5+R5) + A to return to Steam mode. The back4+D-pad chords are how you get back INTO these modes without the panel — check their assignments in the chords card first.":"");
     if(confirm(msg)){ send([0x03, m]); log("mode switch requested — device will reboot"); } };
 }
 updateUf2UI();
 updateFwGate(); // start gated: stays inert until the first status blob proves the firmware speaks v15+
 if(!("usb" in navigator)) $("#connectBtn").outerHTML='<b style="color:var(--bad)">WebUSB not supported — use Chrome or Edge.</b>';
 else autoConnect(); // reopen an already-authorized puck on load, no picker (first-ever connect still needs the button)
+
+// OPENPUCK_LIZARD_MAP_V2_R_STICK
+// Binding-v2 format appeared at protocol 20. Protocol 21 (upstream #224)
+// claimed 0x16 for rumble-test, so the v2 map transport shifts one slot.
+const LZ_MAP_V2_PROTOCOL = 20;
+const LZ_MAP_V2_SHIFTED_OPS_PROTOCOL = 21;
+const LZ_V1_LOW_MASK = 0x0fffffff;
+const lzPow2 = bit => Math.pow(2, bit);
+
+function lzReadLE(d,o,n){
+	let v=0;
+	for(let i=n-1;i>=0;i--) v=v*256+d[o+i];
+	return v;
+}
+function lzWriteLE(out,v,n){
+	v=Number(v)||0;
+	for(let i=0;i<n;i++) out.push(Math.floor(v/Math.pow(2,8*i))&0xff);
+}
+function lzLegacyMaskToV2(v){
+	v=Number(v)>>>0;
+	let out=v&LZ_V1_LOW_MASK;
+	if(v&0x10000000) out+=lzPow2(32);
+	if(v&0x20000000) out+=lzPow2(33);
+	if(v&0x40000000) out+=lzPow2(34);
+	if(v&0x80000000) out+=lzPow2(35);
+	return out;
+}
+function lzV2MaskToLegacy(v){
+	v=Number(v)||0;
+	let out=(v%lzPow2(28))>>>0;
+	if(Math.floor(v/lzPow2(32))&1) out|=0x10000000;
+	if(Math.floor(v/lzPow2(33))&1) out|=0x20000000;
+	if(Math.floor(v/lzPow2(34))&1) out|=0x40000000;
+	if(Math.floor(v/lzPow2(35))&1) out|=0x80000000;
+	return out>>>0;
+}
+function lzPanelV2(){ return !!(lastP&&lastP[0]>=LZ_MAP_V2_PROTOCOL); }
+function lzV2Ops(){
+	const shifted=!!(lastP&&lastP[0]>=LZ_MAP_V2_SHIFTED_OPS_PROTOCOL);
+	return shifted
+		? {dump:0x17,set:0x18,save:0x19,reset:0x1A}
+		: {dump:0x16,set:0x17,save:0x18,reset:0x19};
+}
+function lzHasRStickVirtual(v){ return Number(v||0)>=lzPow2(36); }
+
+function lzV2Select(options,value,onchange,noneLabel){
+	const s=document.createElement("select");
+	if(noneLabel!==undefined){
+		const o=document.createElement("option"); o.value="0"; o.textContent=noneLabel; s.appendChild(o);
+	}
+	for(const [v,label] of options){
+		const o=document.createElement("option"); o.value=String(v); o.textContent=label; s.appendChild(o);
+	}
+	s.value=String(Number(value)||0);
+	s.onchange=()=>onchange(Number(s.value));
+	return s;
+}
+function lzV2Render(){
+	const host=document.getElementById("lizardList");
+	if(!host) return;
+	host.innerHTML="";
+	lizardBindings.forEach((b,idx)=>{
+		if(!b.od) b.od=[0,0,0,0,0,0,0];
+		while(b.od.length<7) b.od.push(0);
+		const box=document.createElement("div");
+		box.style.cssText="border:1px solid #232a3a;border-radius:8px;padding:9px;margin:7px 0;background:#0e1017";
+		const top=document.createElement("div");
+		top.className="row"; top.style.flexWrap="wrap";
+
+		const trig=lzV2Select(LZ_BTNS,b.trig,v=>b.trig=v,"— trigger —");
+		const hold=lzV2Select(LZ_BTNS,b.hold,v=>b.hold=v,"— no hold —");
+		const types=Object.keys(LZ_OUT_LABELS).map(Number).map(v=>[v,LZ_OUT_LABELS[v]]);
+		const typ=lzV2Select(types,b.outType,v=>{b.outType=v;lzV2Render();});
+		top.append("Input ",trig," Hold ",hold," → ",typ);
+
+		const del=document.createElement("button"); del.textContent="Remove";
+		del.style.marginLeft="auto";
+		del.onclick=()=>{lizardBindings.splice(idx,1);lzV2Render();};
+		top.appendChild(del); box.appendChild(top);
+
+		const detail=document.createElement("div");
+		detail.className="row"; detail.style.cssText="margin-top:7px;flex-wrap:wrap";
+		if(b.outType===LZO.KBD){
+			detail.append("Modifiers ");
+			for(const [bit,label] of LZ_MODS){
+				const c=document.createElement("input"); c.type="checkbox"; c.checked=!!(b.od[0]&bit);
+				c.onchange=()=>{ if(c.checked)b.od[0]|=bit;else b.od[0]&=~bit; };
+				const l=document.createElement("label"); l.style.marginRight="7px"; l.append(c," "+label); detail.appendChild(l);
+			}
+			for(let k=1;k<7;k++){
+				detail.append(" Key "+k+" ");
+				detail.appendChild(lzV2Select(LZ_KEYS,b.od[k],v=>b.od[k]=v));
+			}
+		}else if(b.outType===LZO.MBTN){
+			detail.append("Mouse ");
+			detail.appendChild(lzV2Select(LZ_MBTNS,b.od[0],v=>b.od[0]=v));
+		}else if(b.outType===LZO.AXIS){
+			detail.append("Source ");
+			detail.appendChild(lzV2Select(LZ_AXIS_SRC,b.od[0],v=>{b.od[0]=v;lzV2Render();}));
+			if(b.od[0]===2){
+				detail.append(" Gyro activation ");
+				detail.appendChild(lzV2Select(LZ_GYRO_ACT,b.od[1],v=>b.od[1]=v));
+			}
+			trig.disabled=true; hold.disabled=true;
+		}else if(b.outType===LZO.SCROLL){
+			detail.append("Source: Left trackpad");
+			b.od[0]=0; trig.disabled=true; hold.disabled=true;
+		}else if(b.outType===LZO.CONSUMER){
+			detail.append("Media ");
+			detail.appendChild(lzV2Select(LZ_CONSUMER,b.od[0],v=>b.od[0]=v));
+		}
+		box.appendChild(detail); host.appendChild(box);
+	});
+}
+
+async function lzV2ReadMap(op){
+	await send([op]);
+	const recSize=lzPanelV2()?24:16;
+	let buf=[];
+	let expected=0;
+	for(;;){
+		const r=await dev.transferIn(epIn,256);
+		if(r.status!=="ok") throw new Error("lizard-map read failed");
+		const d=new Uint8Array(r.data.buffer);
+		for(const x of d) buf.push(x);
+		if(!expected){
+			let start=-1;
+			for(let i=0;i+1<buf.length;i++){
+				if(buf[i]===0xAA && buf[i+1]<=LZ_MAX){ start=i; break; }
+			}
+			if(start<0){ if(buf.length>1024)buf=[]; continue; }
+			if(start) buf=buf.slice(start);
+			expected=2+buf[1]*recSize;
+		}
+		if(buf.length>=expected) break;
+	}
+	const count=buf[1], out=[];
+	for(let i=0;i<count;i++){
+		const q=2+i*recSize, od=[];
+		for(let k=0;k<7;k++) od.push(buf[q+1+k]||0);
+		const trig=recSize===24?lzReadLE(buf,q+8,8):lzLegacyMaskToV2(lzReadLE(buf,q+8,4));
+		const hold=recSize===24?lzReadLE(buf,q+16,8):lzLegacyMaskToV2(lzReadLE(buf,q+12,4));
+		out.push({outType:buf[q]||0,od,trig,hold});
+	}
+	return out;
+}
+async function lzV2Load(){
+	if(lizardBusy||!dev)return;
+	lizardBusy=true;
+	try{
+		const ops=lzV2Ops();
+		lizardBindings=await lzV2ReadMap(lzPanelV2()?ops.dump:0x11);
+		lzV2Render();
+		const st=document.getElementById("lzStatus");
+		if(st)st.textContent="loaded "+lizardBindings.length+" binding(s)"+(lzPanelV2()?" · map v2":" · legacy map");
+	}catch(e){ log("lizard load failed: "+e.message); }
+	finally{lizardBusy=false;}
+}
+async function lzV2Save(){
+	if(lizardBusy||!dev)return;
+	lizardBusy=true;
+	try{
+		const v2=lzPanelV2(), ops=lzV2Ops();
+		if(!v2&&lizardBindings.some(b=>lzHasRStickVirtual(b.trig)||lzHasRStickVirtual(b.hold)))
+			throw new Error("R-stick directions require firmware protocol v20+");
+		const count=Math.min(LZ_MAX,lizardBindings.length);
+		await send([0x13,count]);
+		for(let i=0;i<count;i++){
+			const b=lizardBindings[i], cmd=[v2?ops.set:0x12,i,b.outType||0];
+			for(let k=0;k<7;k++)cmd.push((b.od&&b.od[k])||0);
+			if(v2){lzWriteLE(cmd,b.trig,8);lzWriteLE(cmd,b.hold,8);}
+			else{lzWriteLE(cmd,lzV2MaskToLegacy(b.trig),4);lzWriteLE(cmd,lzV2MaskToLegacy(b.hold),4);}
+			await send(cmd);
+		}
+		lizardBindings=await lzV2ReadMap(v2?ops.save:0x14);
+		lzV2Render();
+		const st=document.getElementById("lzStatus"); if(st)st.textContent="saved "+count+" binding(s)";
+	}catch(e){const st=document.getElementById("lzStatus");if(st)st.textContent="save failed: "+e.message;log("lizard save failed: "+e.message);}
+	finally{lizardBusy=false;}
+}
+async function lzV2Reset(){
+	if(lizardBusy||!dev)return;
+	lizardBusy=true;
+	try{
+		const ops=lzV2Ops();
+		lizardBindings=await lzV2ReadMap(lzPanelV2()?ops.reset:0x15);
+		lzV2Render();
+		const st=document.getElementById("lzStatus");if(st)st.textContent="reset to defaults";
+	}catch(e){log("lizard reset failed: "+e.message);}
+	finally{lizardBusy=false;}
+}
+function lzV2InstallHandlers(){
+	for(const id of ["lzAdd","lzSave","lzReload","lzReset"]){
+		const old=document.getElementById(id); if(!old)continue;
+		const fresh=old.cloneNode(true); old.replaceWith(fresh);
+	}
+	const add=document.getElementById("lzAdd");
+	const save=document.getElementById("lzSave");
+	const reload=document.getElementById("lzReload");
+	const reset=document.getElementById("lzReset");
+	if(add)add.onclick=()=>{if(lizardBindings.length<LZ_MAX){lizardBindings.push({outType:1,od:[0,0,0,0,0,0,0],trig:0,hold:0});lzV2Render();}};
+	if(save)save.onclick=lzV2Save;
+	if(reload)reload.onclick=lzV2Load;
+	if(reset)reset.onclick=lzV2Reset;
+}
+lzV2InstallHandlers();
 </script>
 </body>
 </html>
