@@ -21,6 +21,7 @@ export const MODE_NAMES = [
 	'DirectInput (sims)',
 	'SInput (SDL native)',
 	'PS5 console (auth adapter)',
+	'Joy-Con 2',
 ] as const;
 
 /** Loop stages, indexed by the firmware's stage id. */

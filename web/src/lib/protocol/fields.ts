@@ -17,6 +17,8 @@ export const FIELD = {
 	rumbleStyle: 39,
 	/** Emulate a Steam Machine's internal receiver instead of a puck. */
 	machine: 29,
+	/** Joy-Con 2 trigger (mode 14): 1 = re-pair + L+R pulse, 2 = L+R bind pulse. Doesn't persist. */
+	jc2Pair: 102,
 	/** RF recovery controls (protocol >= 22); none of these persist, they run a job. */
 	rf: {
 		status: 97,
