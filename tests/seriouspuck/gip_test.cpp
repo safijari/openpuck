@@ -1,0 +1,444 @@
+#include "seriouspuck/gip.hpp"
+
+#include <vector>
+
+#include "check.hpp"
+
+using namespace seriouspuck;
+
+namespace
+{
+
+// Drains the device until it has nothing to send (one call per "USB frame").
+std::vector<GipPacket> drain(GipDevice &dev, uint32_t &now,
+			     const XboxState &state = {}, int frames = 200)
+{
+	std::vector<GipPacket> out;
+	for (int i = 0; i < frames; i++) {
+		dev.tick(now);
+		if (const GipPacket *p = dev.next(now, state)) {
+			out.push_back(*p);
+			dev.sent(now);
+		}
+		now += 1;
+	}
+	return out;
+}
+
+const GipPacket *find(const std::vector<GipPacket> &v, uint8_t command)
+{
+	for (const auto &p : v)
+		if (p.data[0] == command)
+			return &p;
+	return nullptr;
+}
+
+// Console side of the descriptor exchange: request, collect chunks, ACK where asked.
+std::vector<uint8_t> read_descriptor(GipDevice &dev, uint32_t &now)
+{
+	const uint8_t request[] = { GIP_DEVICE_DESCRIPTOR, 0x20, 0x01, 0x00 };
+	dev.on_console_packet(request, sizeof(request));
+	XGIPProtocol rx;
+	std::vector<uint8_t> result;
+	for (int frame = 0; frame < 5000 && result.empty(); frame++) {
+		dev.tick(now);
+		if (const GipPacket *p = dev.next(now, {})) {
+			const GipPacket copy = *p;
+			dev.sent(now);
+			if (copy.data[0] == GIP_DEVICE_DESCRIPTOR) {
+				rx.parse(copy.data, copy.len);
+				if (rx.ackRequired()) {
+					// ACK of a chunk: the console's answer releases the device.
+					const uint8_t ack[] = { GIP_ACK_RESPONSE,
+								0x20,
+								copy.data[2],
+								0x09,
+								0,
+								0,
+								0,
+								0,
+								0,
+								0,
+								0,
+								0,
+								0 };
+					dev.on_console_packet(ack, sizeof(ack));
+				}
+				if (rx.endOfChunk()) {
+					result.assign(
+						rx.getData(),
+						rx.getData() +
+							rx.getDataLength());
+				}
+			}
+		}
+		now += 1;
+	}
+	return result;
+}
+
+void test_announce_then_descriptor()
+{
+	GipDevice dev;
+	uint32_t now = 1000;
+	dev.reset(now);
+	auto sent = drain(dev, now, {}, 400);
+	CHECK(find(sent, GIP_ANNOUNCE) == nullptr); // waits 0.5 s
+	sent = drain(dev, now, {}, 200);
+	const GipPacket *announce = find(sent, GIP_ANNOUNCE);
+	CHECK(announce != nullptr);
+	// internal
+	if (announce)
+		CHECK_EQ(announce->data[1], 0x20);
+
+	const auto descriptor = read_descriptor(dev, now);
+	CHECK_EQ(descriptor.size(), 202u);
+	if (descriptor.size() > 70) {
+		CHECK_EQ(descriptor[0], 0x10);
+		CHECK_EQ(descriptor[64], 'W'); // "Windows.Xbox.Input.Gamepad"
+	}
+}
+
+void test_idle_reports_until_auth()
+{
+	GipDevice dev;
+	uint32_t now = 0;
+	dev.reset(now);
+	drain(dev, now, {}, 600);
+	XboxState pressed;
+	pressed.buttons = XboxA;
+	const auto sent = drain(dev, now, pressed, 50);
+	const GipPacket *input = find(sent, GIP_INPUT_REPORT);
+	CHECK(input != nullptr);
+	// A is not reported before auth
+	if (input)
+		CHECK_EQ(input->data[4], 0);
+	CHECK(!dev.auth_completed());
+}
+
+void test_auth_relay_and_input()
+{
+	GipDevice dev;
+	uint32_t now = 0;
+	dev.reset(now);
+	dev.set_pad_ready(true);
+	drain(dev, now, {}, 600);
+
+	// Console -> controller: relayed unchanged, not ACKed by us.
+	const uint8_t challenge[] = { GIP_AUTH, 0xF0, 0x02, 0x3A, 1, 2, 3, 4 };
+	dev.on_console_packet(challenge, sizeof(challenge));
+	CHECK_EQ(dev.to_pad().size(), 1);
+	CHECK(std::memcmp(dev.to_pad().front().data, challenge,
+			  sizeof(challenge)) == 0);
+	dev.to_pad().pop();
+
+	// Controller -> console: relayed unchanged, immediately (passthrough).
+	const uint8_t answer[] = { GIP_AUTH, 0xB0, 0x05, 0x04, 9, 9, 9, 9 };
+	dev.on_pad_packet(answer, sizeof(answer));
+	dev.tick(now);
+	const GipPacket *p = dev.next(now, {});
+	CHECK(p != nullptr);
+	if (p)
+		CHECK(std::memcmp(p->data, answer, sizeof(answer)) == 0);
+	dev.sent(now);
+
+	// Non-auth controller packets are not forwarded to the console.
+	const uint8_t input_from_pad[] = {
+		GIP_INPUT_REPORT, 0x00, 0x01, 0x0e, 0x10, 0
+	};
+	dev.on_pad_packet(input_from_pad, sizeof(input_from_pad));
+	CHECK(dev.next(now, {}) == nullptr ||
+	      dev.next(now, {})->data[0] != GIP_INPUT_REPORT ||
+	      dev.next(now, {})->data[4] == 0);
+
+	// Auth done (01 00): input reports carry the state.
+	const uint8_t done[] = { GIP_AUTH, 0x20, 0x07, 0x02, 0x01, 0x00 };
+	dev.on_console_packet(done, sizeof(done));
+	CHECK(dev.auth_completed());
+	dev.to_pad().clear();
+
+	XboxState s;
+	s.buttons = XboxA | XboxDpadUp | XboxRB;
+	s.lx = -32767;
+	s.ry = 32767;
+	s.rt = 0xFFFF;
+	const auto sent = drain(dev, now, s, 5);
+	const GipPacket *input = find(sent, GIP_INPUT_REPORT);
+	CHECK(input != nullptr);
+	if (input) {
+		CHECK_EQ(input->len, 36);
+		CHECK_EQ(input->data[4], 0x10); // A
+		CHECK_EQ(input->data[5], 0x01 | 0x20); // up, RB
+		CHECK_EQ(input->data[8] | (input->data[9] << 8), 1023);
+		CHECK_EQ(static_cast<int16_t>(input->data[10] |
+					      (input->data[11] << 8)),
+			 -32767);
+		CHECK_EQ(static_cast<int16_t>(input->data[16] |
+					      (input->data[17] << 8)),
+			 32767);
+	}
+	// Unchanged state: nothing new is sent.
+	CHECK(drain(dev, now, s, 5).empty());
+}
+
+void test_guide_virtual_keycode()
+{
+	GipDevice dev;
+	uint32_t now = 0;
+	dev.reset(now);
+	dev.set_pad_ready(true);
+	drain(dev, now, {}, 600);
+	const uint8_t done[] = { GIP_AUTH, 0x20, 0x07, 0x02, 0x01, 0x00 };
+	dev.on_console_packet(done, sizeof(done));
+	dev.to_pad().clear();
+	XboxState s;
+	s.buttons = XboxGuide;
+	auto sent = drain(dev, now, s, 3);
+	const GipPacket *key = find(sent, GIP_VIRTUAL_KEYCODE);
+	CHECK(key != nullptr);
+	if (key)
+		CHECK_EQ(key->data[4], 0x01);
+	sent = drain(dev, now, {}, 3);
+	key = find(sent, GIP_VIRTUAL_KEYCODE);
+	CHECK(key != nullptr);
+	if (key)
+		CHECK_EQ(key->data[4], 0x00);
+}
+
+void test_keepalive()
+{
+	GipDevice dev;
+	uint32_t now = 0;
+	dev.reset(now);
+	dev.set_pad_ready(true);
+	drain(dev, now, {}, 600);
+	const uint8_t done[] = { GIP_AUTH, 0x20, 0x07, 0x02, 0x01, 0x00 };
+	dev.on_console_packet(done, sizeof(done));
+	now += 15001;
+	const auto sent = drain(dev, now, {}, 3);
+	CHECK(find(sent, GIP_KEEPALIVE) != nullptr);
+}
+
+void test_reconnect_when_pad_arrives_late()
+{
+	GipDevice dev;
+	uint32_t now = 0;
+	dev.reset(now);
+	drain(dev, now, {}, 600);
+	const uint8_t challenge[] = { GIP_AUTH, 0xF0, 0x02, 0x3A, 1, 2, 3, 4 };
+	dev.on_console_packet(challenge, sizeof(challenge));
+	CHECK(dev.to_pad().empty()); // nobody to answer
+	CHECK(!dev.take_reconnect_request());
+	dev.set_pad_ready(true);
+	CHECK(dev.take_reconnect_request());
+	CHECK(!dev.take_reconnect_request());
+}
+
+void test_rumble()
+{
+	GipDevice dev;
+	uint32_t now = 0;
+	dev.reset(now);
+	const uint8_t rumble[] = { GIP_CMD_RUMBLE, 0x00, 0x05, 0x09, 0x00,
+				   0x0F,	   10,	 20,   30,   40,
+				   0xFF,	   0x00, 0xFF };
+	dev.on_console_packet(rumble, sizeof(rumble));
+	CHECK(dev.rumble_changed());
+	const GipRumble r = dev.take_rumble();
+	CHECK_EQ(r.left_trigger, 10);
+	CHECK_EQ(r.right, 40);
+	CHECK(!dev.rumble_changed());
+}
+
+void test_rumble_forwarded_to_pad()
+{
+	const uint8_t rumble[] = { GIP_CMD_RUMBLE, 0x00, 0x05, 0x09, 0x00,
+				   0x0F,	   10,	 20,   30,   40,
+				   0xFF,	   0x00, 0xFF };
+	GipDevice dev;
+	dev.reset(0);
+	dev.on_console_packet(rumble, sizeof(rumble));
+	CHECK(dev.to_pad().empty()); // off by default
+
+	dev.set_forward_rumble(true);
+	dev.on_console_packet(rumble, sizeof(rumble));
+	CHECK(dev.to_pad().empty()); // no controller ready behind the bridge
+
+	dev.set_pad_ready(true);
+	dev.on_console_packet(rumble, sizeof(rumble));
+	CHECK_EQ(dev.to_pad().size(), 1);
+	CHECK(std::memcmp(dev.to_pad().front().data, rumble, sizeof(rumble)) ==
+	      0);
+}
+
+// ---- host side
+
+void test_host_kicks_descriptor_request()
+{
+	GipHost host;
+	host.mounted(0);
+	host.tick(100);
+	CHECK(host.next(100) == nullptr);
+	host.tick(300);
+	const GipPacket *p = host.next(300);
+	CHECK(p != nullptr);
+	if (p)
+		CHECK_EQ(p->data[0], GIP_DEVICE_DESCRIPTOR);
+	host.sent(300);
+}
+
+void test_host_starts_controller()
+{
+	GipHost host;
+	host.mounted(0);
+	// Announce from the controller -> descriptor request.
+	const uint8_t announce[] = { GIP_ANNOUNCE, 0x20, 0x01, 0x1c, 0x7e, 0xed,
+				     0x8b,	   0x11, 0x0f, 0xa8, 0x00, 0x00,
+				     0x5e,	   0x04, 0x12, 0x0b, 0x05, 0x00,
+				     0x17,	   0x00, 0x2f, 0x05, 0x01, 0x00,
+				     0x01,	   0x00, 0x01, 0x00, 0x01, 0x00,
+				     0x01,	   0x00 };
+	host.on_pad_packet(announce, sizeof(announce));
+	uint32_t now = 20;
+	const GipPacket *p = host.next(now);
+	CHECK(p != nullptr);
+	if (p)
+		CHECK_EQ(p->data[0], GIP_DEVICE_DESCRIPTOR);
+	host.sent(now);
+
+	// The controller sends its descriptor in chunks (generated with the same encoder).
+	// 0x3A..0x80: both encodings of the first chunk agree
+	std::vector<uint8_t> descriptor(100);
+	for (std::size_t i = 0; i < descriptor.size(); i++)
+		descriptor[i] = static_cast<uint8_t>(i + 1);
+	XGIPProtocol tx;
+	tx.setAttributes(GIP_DEVICE_DESCRIPTOR, 1, 1, 1, 0);
+	tx.setData(descriptor.data(), static_cast<uint16_t>(descriptor.size()));
+	for (int i = 0; i < 10 && !host.ready(); i++) {
+		const uint8_t *chunk = tx.generatePacket();
+		host.on_pad_packet(chunk, tx.getPacketLength());
+	}
+	CHECK(host.ready());
+
+	// Power on, LED, rumble go out, 15 ms apart; ACKs for the chunks first.
+	int power = 0, led = 0;
+	for (int i = 0; i < 400; i++) {
+		now += 1;
+		if (const GipPacket *q = host.next(now)) {
+			if (q->data[0] == GIP_POWER_MODE_DEVICE_CONFIG)
+				power++;
+			if (q->data[0] == GIP_CMD_LED_ON)
+				led++;
+			host.sent(now);
+		}
+	}
+	CHECK_EQ(power, 2);
+	CHECK_EQ(led, 1);
+}
+
+void test_host_relays_auth()
+{
+	GipHost host;
+	host.mounted(0);
+	const uint8_t from_console[] = { GIP_AUTH, 0xF0, 0x02, 0x3A, 1, 2 };
+	host.from_console(from_console, sizeof(from_console));
+	const GipPacket *p = host.next(1);
+	CHECK(p != nullptr);
+	if (p)
+		CHECK(std::memcmp(p->data, from_console,
+				  sizeof(from_console)) == 0);
+	host.sent(1);
+
+	const uint8_t answer[] = { GIP_AUTH, 0xB0, 0x05, 0x04, 9, 9, 9, 9 };
+	host.on_pad_packet(answer, sizeof(answer));
+	const uint8_t ack_of_auth[] = { GIP_ACK_RESPONSE,
+					0x20,
+					0x02,
+					0x09,
+					0x00,
+					GIP_AUTH,
+					0x20,
+					0,
+					0,
+					0,
+					0,
+					0,
+					0 };
+	host.on_pad_packet(ack_of_auth, sizeof(ack_of_auth));
+	CHECK_EQ(host.to_bridge().size(), 2);
+
+	const uint8_t input[] = { GIP_INPUT_REPORT,
+				  0x00,
+				  0x01,
+				  0x0e,
+				  0x10,
+				  0,
+				  0,
+				  0,
+				  0,
+				  0,
+				  0,
+				  0,
+				  0,
+				  0,
+				  0,
+				  0,
+				  0,
+				  0 };
+	host.on_pad_packet(input, sizeof(input));
+	CHECK_EQ(host.to_bridge().size(), 3);
+
+	host.unmounted();
+	host.from_console(from_console, sizeof(from_console));
+	CHECK(host.next(100) == nullptr);
+}
+
+} // namespace
+
+void test_parse_pad_reports()
+{
+	XboxState in{};
+	in.buttons = XboxA | XboxMenu | XboxDpadLeft | XboxR3;
+	in.lx = -12345;
+	in.ly = 32767;
+	in.rx = -32768;
+	in.ry = 7;
+	in.lt = 0xFFFF;
+	in.rt = 0x8000;
+	uint8_t buf[64];
+	const uint16_t n = GipDevice::input_report(in, 5, buf);
+	XboxState out{};
+	CHECK(parse_input_report(buf, n, out));
+	CHECK(out.buttons == in.buttons);
+	CHECK(out.lx == in.lx && out.ly == in.ly && out.rx == in.rx &&
+	      out.ry == in.ry);
+	CHECK(out.lt == 0xFFFF);
+	CHECK(out.rt >> 6 == 0x8000 >> 6);
+	CHECK(!parse_input_report(buf, 10, out));
+	buf[0] = 0x07;
+	CHECK(!parse_input_report(buf, n, out));
+
+	const uint8_t guide_down[] = { 0x07, 0x30, 0x01, 0x02, 0x01, 0x5B };
+	const uint8_t guide_up[] = { 0x07, 0x30, 0x02, 0x02, 0x00, 0x5B };
+	bool pressed = false;
+	CHECK(parse_guide(guide_down, sizeof(guide_down), pressed) && pressed);
+	CHECK(parse_guide(guide_up, sizeof(guide_up), pressed) && !pressed);
+	CHECK(!parse_guide(buf + 1, 6, pressed));
+}
+
+int main()
+{
+	test_parse_pad_reports();
+	test_announce_then_descriptor();
+	test_idle_reports_until_auth();
+	test_auth_relay_and_input();
+	test_guide_virtual_keycode();
+	test_keepalive();
+	test_reconnect_when_pad_arrives_late();
+	test_rumble();
+	test_rumble_forwarded_to_pad();
+	test_host_kicks_descriptor_request();
+	test_host_starts_controller();
+	test_host_relays_auth();
+	return test_result("gip_test");
+}

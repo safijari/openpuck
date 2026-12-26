@@ -14,6 +14,10 @@
 #include "usb_tx.h"
 #include "usb_mount.h" // modeSwitchReboot()
 #include "xinput_auth.h"
+#if SERIOUSPUCK
+#include "seriouspuck_link.h"
+#include "xs_config.h"
+#endif
 #include <Arduino.h>
 #include <string.h>
 
@@ -26,6 +30,10 @@ Adafruit_USBD_WebUSB usb_web;
 // the panel sends.
 bool xboxOgVendorControlXfer(uint8_t rhport, uint8_t stage,
 			     const tusb_control_request_t *request);
+#if SERIOUSPUCK
+bool xboneVendorControlXfer(uint8_t rhport, uint8_t stage,
+			    const tusb_control_request_t *request);
+#endif
 extern "C" bool
 __real_tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
 				  const tusb_control_request_t *request);
@@ -38,6 +46,10 @@ __wrap_tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
 	if (g_usbMode == MODE_XBOX_OG &&
 	    xboxOgVendorControlXfer(rhport, stage, request))
 		return true;
+#if SERIOUSPUCK
+	if (g_usbMode == MODE_XBONE)
+		return xboneVendorControlXfer(rhport, stage, request);
+#endif
 	return __real_tud_vendor_control_xfer_cb(rhport, stage, request);
 }
 
@@ -105,7 +117,12 @@ static bool boardCommand(uint8_t op)
 //                [v21: p[53] rumble strength as PERCENT/2 (field 22, revived); p[195] rumble style
 //                 (field 39, RUMBLE_STYLE_* in haptics.h)]
 //                [v22: p[196] RF recovery status/journal transport capability marker (0x52)]
+//                [XS build: p[197] SeriousPuck XS capability marker (0x58): opcodes 0x26..0x28, 0xAE]
+#if SERIOUSPUCK
+#define WB_PAYLEN 196
+#else
 #define WB_PAYLEN 195
+#endif
 // The blob send is drop-on-full (never blocks loop), so the vendor TX FIFO MUST be able to hold a whole blob
 // -- otherwise tud_vendor_write_available() never reaches the frame size and EVERY frame is dropped (blank
 // panel / stale mappings). The Makefile sets -DCFG_TUD_VENDOR_TX_BUFSIZE=256; guard it here so a build without
@@ -340,6 +357,9 @@ static void webusbSendBlob()
 	// v22: append-only RF recovery transport capability. p[181] remains the
 	// upstream Steam Machine toggle; older RF builds used that byte for 0x52.
 	p[196] = 0x52;
+#if SERIOUSPUCK
+	p[197] = 0x58;
+#endif
 	// CRITICAL: usb_web.write() SPINS (`while (remain && _connected) yield();`) until the IN FIFO drains or the
 	// panel disconnects. If the panel holds the WebUSB interface open but stops reading its IN endpoint -- a
 	// backgrounded tab, or the host briefly not servicing transferIn under load -- the FIFO never empties and
@@ -570,6 +590,64 @@ static bool webusbSendRfStatus()
 	return true;
 }
 
+#if SERIOUSPUCK
+// SeriousPuck XS settings + bridge diagnostics, asked for with 0x26 / 0x27:
+//   [0xAE][len][version][fieldCount][values...][bridgeAlive][hostFlags][padVid u16][padPid u16]
+//   [badFrames u32][rxBytes u32][uartErrors u32][errorSrc][decoderBad u32][lost u32][ringOverruns u32]
+//   [pinProbe] (SP_PROBE_*)[bridge link revision][nRF link revision][app base >> 12].
+//   The app base tells the panel which UF2 images this board can take (0x27000 on an S140 7.x
+//   bootloader). 0x28 with command 0x80 re-runs the probe on the nRF instead of
+//   reaching the bridge.
+// The bridge state is only as fresh as its last HostStatus; the panel sends 0x28 Hello first.
+static volatile bool g_xsRequest = false;
+
+static bool webusbSendXs()
+{
+	if (!usb_web.connected())
+		return true;
+	static uint8_t f[2 + 2 + seriouspuck::XsFieldCount + 10 + 25];
+	const seriouspuck::HostStatus &hs = spLinkHostStatus();
+	const uint32_t bad = spLinkBadFrames();
+	const SpLinkStats st = spLinkStats();
+	uint8_t *q = f;
+	*q++ = 0xAE;
+	*q++ = (uint8_t)(sizeof f - 2u);
+	*q++ = seriouspuck::kXsSettingsVersion;
+	*q++ = seriouspuck::XsFieldCount;
+	memcpy(q, xsConfig().v, seriouspuck::XsFieldCount);
+	q += seriouspuck::XsFieldCount;
+	*q++ = spLinkBridgeAlive();
+	*q++ = hs.flags;
+	*q++ = (uint8_t)hs.pad_vid;
+	*q++ = (uint8_t)(hs.pad_vid >> 8);
+	*q++ = (uint8_t)hs.pad_pid;
+	*q++ = (uint8_t)(hs.pad_pid >> 8);
+	const uint32_t words[] = { bad, st.rxBytes, st.uartErrors };
+	for (uint32_t w : words)
+		for (uint8_t shift = 0; shift < 32u; shift += 8u)
+			*q++ = (uint8_t)(w >> shift);
+	*q++ = st.errorSrc;
+	const uint32_t tail[] = { st.badFrames, st.lostFrames,
+				  st.ringOverruns };
+	for (uint32_t w : tail)
+		for (uint8_t shift = 0; shift < 32u; shift += 8u)
+			*q++ = (uint8_t)(w >> shift);
+	*q++ = spLinkProbeResult();
+	*q++ = hs.link_revision;
+	*q++ = seriouspuck::kLinkRevision;
+#ifdef FWUP_APP_BASE
+	*q++ = (uint8_t)(FWUP_APP_BASE >> 12);
+#else
+	*q++ = 0x26;
+#endif
+	if (tud_vendor_write_available() < sizeof f)
+		return false;
+	usb_web.write(f, sizeof f);
+	usb_web.flush();
+	return true;
+}
+#endif
+
 static void webusbSofDrain(void)
 {
 	// If loop() has stopped beating, it's wedged -- keep pushing the blob (which carries the live stuck stage)
@@ -601,6 +679,10 @@ static void webusbSofDrain(void)
 	}
 	if (g_rfStatusRequest && webusbSendRfStatus())
 		g_rfStatusRequest = false;
+#if SERIOUSPUCK
+	if (g_xsRequest && webusbSendXs())
+		g_xsRequest = false;
+#endif
 }
 // ---- live wedge reporter (0xA9) --------------------------------------------------------------------------
 // THE one channel that survives a loop() wedge on boards that wipe .noinit/GPREGRET across the watchdog reset
@@ -810,8 +892,14 @@ void webusbPoll()
 			uint8_t op = buf[0];
 			// 0x16 = test rumble (v21); extend this range whenever a new opcode is added, or the
 			// parser drops it as garbage and the handler below never runs.
+#if SERIOUSPUCK
+			const uint8_t opMax = 0x28;
+#else
+			const uint8_t opMax = 0x25;
+#endif
+			// unknown opcode: resync by dropping one byte
 			if ((op < 0x01 || op > 0x1A) &&
-			    (op < 0x20 || op > 0x25)) { // resync: drop one byte
+			    (op < 0x20 || op > opMax)) {
 				memmove(buf, buf + 1, --n);
 				continue;
 			}
@@ -842,6 +930,12 @@ void webusbPoll()
 				(op == 0x21) ? (uint8_t)(6 + (n >= 6 ? buf[5] :
 								       0)) :
 					       1;
+#if SERIOUSPUCK
+			if (op == 0x26)
+				need = 3;
+			else if (op == 0x28)
+				need = 2;
+#endif
 			if (n < need)
 				break; // wait for more bytes
 			if (boardCommand(op)) {
@@ -1088,6 +1182,20 @@ void webusbPoll()
 			} else if (op == 0x24) {
 				fwupAbort();
 				fwupAckPost(FWUP_OK);
+#if SERIOUSPUCK
+				// 0x26 [field][value]: XS setting (saved by xsConfigTask), 0x27: read back, 0x28
+				// [cmd]: BridgeCommand for the RP2040. All three answer with 0xAE.
+			} else if (op == 0x26 || op == 0x27 || op == 0x28) {
+				if (op == 0x26)
+					xsConfigSet(buf[1], buf[2]);
+				if (op == 0x28 && buf[1] == 0x80)
+					spLinkProbe();
+				else if (op == 0x28)
+					spLinkSendCommand(
+						(seriouspuck::BridgeCommand)
+							buf[1]);
+				g_xsRequest = true;
+#endif
 
 			} else if (op == 0x02) {
 				uint8_t f = buf[1], v = buf[2];
