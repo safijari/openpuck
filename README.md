@@ -99,6 +99,8 @@ If you want to use the second slot for OpenPuck, you'll need to first turn the c
 
 Switching slots requires turning the controller off (Steam + Y if steam is running, Steam + Y held for 2 seconds if Steam isn't running or if you're in a different mode, or just hold the Steam button for an eternity until the controller shuts off) and then you hold RB for slot 1 and LB for slot 2 while holding A and Steam to turn the controller back on.
 
+Steam isn't the only way to pair: the web panel's **Pairing & controller management** card pairs a controller to a Valve puck, an OpenPuck, or both with no Steam running at all (see Configuration below).
+
 # Configuration
 A webusb based configuration UI is available [here](https://safijari.github.io/openpuck/). It allows Switching the mode manually and changing the back button mapping for other modes among other things. This will likely only work in Chrome and Edge and needs the pro micro to be connected via USB to the same computer for it to function. Note that it might not work in all modes on all machines but should always work in the Steam Controller mode (which you can revert to with back-4 + A). Note that in some modes the webusb connection might not work. If you're encountering that try going back to the Steam Controller mode and unplugging and replugging the dongle.
 
@@ -107,6 +109,8 @@ Xbox mode deliberately has no WebUSB interface, including for firmware updates. 
 If you're running Linux and your browser still shows "disconnected" after selecting the OpenPuck in the device selector, it's probably a permissions issue. Check [this document](./docs/WEBUSB_LINUX.md) for more details.
 
 You can copy configurations between OpenPucks using the export/import card in this webusb UI as well. This allows for some interesting [hotswapping capability](https://www.youtube.com/watch?v=6RnsXVlHAoM) where controllers can switch between pucks without needing to swap slots.
+
+The same page's **Pairing & controller management** card is a no-Steam pairing UI: it pairs a controller to a Valve puck, an OpenPuck, or both over WebHID (the same command channel `scpair.py` uses), then lets you name pairings (names live in the bond record's serial field, so every tool sees them), move a pairing between the controller's two puck slots (slot 1 ⇄ slot 2 — the pair RB/LB picks at power-on), and unpair either side. Controllers are managed over USB, or *wirelessly* through a puck they're already connected to — official puck or OpenPuck alike.
 
 # 3D Printed Cases
 - [jaki-gh](https://github.com/jaki-gh) has contributed a 3D printable housing with OpenPuck written on it alongside a Steam logo. You can find that [here](https://www.thingiverse.com/thing:7371668).
