@@ -75,7 +75,7 @@
   @media(prefers-reduced-motion:reduce){.slot-tab .dot.up{animation:none}}
   .per-slot-grid{margin-bottom:12px}
 
-  /* ---- top-level tabs (Controller / Firmware update) ---- */
+  /* ---- top-level tabs (Controller / Pairing / Firmware update; hash-addressed) ---- */
   #mainTabs{margin:0 0 16px}
   #mainTabs .slot-tab{font-size:13px;padding:7px 18px}
   #mainTabs .slot-tab.beta-gated{background:#31270e;border-color:#8a6b1e;color:#ffd875}
@@ -3554,6 +3554,20 @@ async function loadReleases(force){
 $("#relRefresh").onclick=()=>loadReleases(true);
 
 // ---- top-level tabs ----
+// Panes are addressable by hash (#controller / #pairing / #update) so any tab can be deep-linked or
+// reopened after a reload. hashchange is the single applier; clicks and the beta redirect just move it.
+const TAB_HASH={tabMain:"controller",tabPair:"pairing",tabUpdate:"update"};
+const TAB_BY_HASH=Object.fromEntries(Object.entries(TAB_HASH).map(([k,v])=>[v,k]));
+let mainTabId="tabMain";
+function applyTab(id,push){
+  if(!TAB_HASH[id]) return;
+  mainTabId=id;
+  for(const x of document.querySelectorAll("#mainTabs .slot-tab")) x.classList.toggle("active",x.dataset.tab===id);
+  for(const pid of ["tabMain","tabPair","tabUpdate"]) $("#"+pid).classList.toggle("hide", id!==pid);
+  if(id==="tabUpdate") loadReleases(false); // lazy: first visit fetches the list
+  if(push&&location.hash!=="#"+TAB_HASH[id]) location.hash=TAB_HASH[id];
+}
+function tabAllowed(id){ return !(id==="tabUpdate"&&!BETA_UI); }
 for(const t of document.querySelectorAll("#mainTabs .slot-tab")){
   t.onclick=async()=>{
     if(t.dataset.tab==="tabUpdate" && !BETA_UI){
@@ -3567,15 +3581,20 @@ for(const t of document.querySelectorAll("#mainTabs .slot-tab")){
       if(ok){
         const u=new URL(location.href);
         u.searchParams.set("beta","true");
+        u.hash="update"; // land back on the tab they asked for once beta is on
         location.href=u.toString();
       }
       return;
     }
-    for(const x of document.querySelectorAll("#mainTabs .slot-tab")) x.classList.toggle("active",x===t);
-    for(const id of ["tabMain","tabPair","tabUpdate"]) $("#"+id).classList.toggle("hide", t.dataset.tab!==id);
-    if(t.dataset.tab==="tabUpdate") loadReleases(false); // lazy: first visit fetches the list
+    applyTab(t.dataset.tab,true);
   };
 }
+window.addEventListener("hashchange",()=>{
+  const id=TAB_BY_HASH[location.hash.slice(1)];
+  if(!id||id===mainTabId||!tabAllowed(id)) return;
+  applyTab(id,false);
+});
+{ const h0=TAB_BY_HASH[location.hash.slice(1)]; if(h0&&tabAllowed(h0)) applyTab(h0,false); }
 $("#backupExport").onclick=exportBackup;
 $("#backupImport").onclick=()=>$("#backupFile").click();
 $("#backupFile").onchange=async(e)=>{ const f=e.target.files[0]; if(f) await importBackup(f); e.target.value=""; };
