@@ -2370,10 +2370,11 @@ async function pairAddCtrl(){
   finally{ pairBusy=false; renderPair(); }
 }
 // The browser remembers picker authorizations, so previously added pucks/controllers re-attach WITHOUT
-// the dialog: on page load, and again from "Refresh all". Chrome hands out one HIDDevice per interface,
-// so group by (VID,PID,serial) -- one physical puck answers with several. Devices that don't respond
-// (unplugged, wrong mode) are skipped; if nothing re-attached but something WAS authorized, the status
-// hint says so. Explicitly removed devices (pairRemoved) are never re-added automatically.
+// the dialog: on page load, on "Refresh all", and on hot-plug (the "connect" event). Chrome hands out
+// one HIDDevice per interface, so group by (VID,PID,serial) -- one physical puck answers with several.
+// Devices that don't respond (unplugged, wrong mode) are skipped; if nothing re-attached but something
+// WAS authorized, the status hint says so. Explicitly removed devices (pairRemoved) are never re-added
+// automatically.
 const pairRemoved=new Set();
 const devKey=d=>d.vendorId+":"+d.productId+":"+(d.serialNumber||"");
 async function pairAutoScan(reentrant){
@@ -2385,8 +2386,7 @@ async function pairAutoScan(reentrant){
   for(const d of ds){
     if(!d.collections||!d.collections.some(c=>c.usagePage===0xFF00)) continue; // wake/boot mouse
     const puck=PUCK_HID_FILTERS.some(f=>byId(d,f));
-    // 0x1302 is shared with the ReversePuck dongle: never auto-adopt it -- it's managed in its own card
-    const ctrl=!puck&&d.productId!==0x1302&&CTRL_HID_FILTERS.some(f=>byId(d,f));
+    const ctrl=!puck&&CTRL_HID_FILTERS.some(f=>byId(d,f));
     if(!puck&&!ctrl) continue;
     const key=devKey(d);
     if(pairRemoved.has(key)) continue;
@@ -2402,10 +2402,23 @@ async function pairAutoScan(reentrant){
       let ok=false;
       try{
         if(g.puck) ok=await pairAdoptPucks(g.devs,true);
-        else for(const d of g.devs){
-          let s=null;
-          try{ s=await feQuery(d,1,0xAE,[1],{budget:800,check:(b,o)=>b.length>o+3}); }catch(e){}
-          if(s){ ok=await pairAdoptCtrls(g.devs,true); break; }
+        else{
+          let s=null, sd=null;
+          for(const d of g.devs){
+            try{ s=await feQuery(d,1,0xAE,[1],{budget:800,check:(b,o)=>b.length>o+3}); }catch(e){}
+            if(s){ sd=d; break; }
+          }
+          // 28DE:1302 is shared by a real Steam Controller and the ReversePuck dongle. A 0xED
+          // settings read tells them apart: a real pad answers esb/bond with its VALUE length
+          // (0 empty / 24 record -- the shape pairReadCtrl trusts), the dongle answers with a
+          // [cmd][declared len] echo (9/11). No value-length answer -> not a pad; the dongle is
+          // managed in the Paired pucks card, so skip it instead of showing a bondless row.
+          if(s&&sd.productId===0x1302){
+            let real=null;
+            try{ real=await feQuery(sd,1,0xED,zstr(PAIR_BOND_NAMES[0]),{budget:900,check:(b,o)=>(b[o+1]===0||b[o+1]===24)&&b.length>o+1}); }catch(e){}
+            if(!real){ log("pair: auto-scan skipped 28DE:1302 — no bond value (ReversePuck dongle? managed in the Paired pucks card)"); continue; }
+          }
+          if(s) ok=await pairAdoptCtrls(g.devs,true);
         }
       }catch(e){ if(!pairDead(e)) log("pair: auto-scan "+(g.puck?"puck":"controller")+" failed — "+(e&&e.message||e)); }
       if(ok){ if(g.puck) pucks++; else ctrls++; } else silent++;
@@ -2422,6 +2435,16 @@ async function pairAutoScan(reentrant){
     renderPair();
   }
 }
+// Hot-plug: plugging in a previously authorized device fires "connect" (once per interface), so debounce
+// into a re-scan; a scan that lands while another action holds the bus retries once after it frees up.
+let hidScanT=0;
+if(navigator.hid) navigator.hid.addEventListener("connect",()=>{
+  clearTimeout(hidScanT);
+  hidScanT=setTimeout(()=>{
+    const run=()=>pairAutoScan().catch(e=>log("pair: auto-scan failed — "+(e&&e.message||e)));
+    if(pairBusy) setTimeout(run,2000); else run();
+  },600);
+});
 async function pairGo(){
   if(pairBusy) return;
   const pk=pairPucks.find(x=>String(x.id)===$("#pairPuck").value);
@@ -2676,7 +2699,7 @@ function renderPair(){
     }
   }
   cl.innerHTML="";
-  if(!pairCtrls.length) cl.innerHTML='<p class="note">No controllers yet — plug one in over USB ("Add USB controller…"), or add a puck it\'s already connected to and it shows up as a wireless source.</p>';
+  if(!pairCtrls.length) cl.innerHTML='<p class="note">No controllers yet — plug one in over USB; controllers added here before re-attach on their own (the first add needs "Add USB controller…"), or add a puck it\'s already connected to and it shows up as a wireless source.</p>';
   for(const c of pairCtrls){
     const used=c.slots.filter(Boolean).length;
     const head=document.createElement("div"); head.className="pair-row";
