@@ -12,6 +12,7 @@
 #include "mode_sinput.h"
 #include "mode_xbox_og.h"
 #include "mode_joycon2_ble.h"
+#include "mode_xbox_series.h"
 
 IController *g_active = nullptr;
 
@@ -54,6 +55,8 @@ IController *controllerFor(uint8_t mode)
 		return &g_ps5AuthCtl;
 	case MODE_SW_JC2:
 		return &g_joycon2Ble;
+	case MODE_XBOX_SERIES:
+		return &g_xboxSeriesCtl;
 	default:
 		return &g_steamPuck;
 	}

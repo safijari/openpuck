@@ -3929,7 +3929,11 @@ uint8_t rfConnTx(uint8_t ch, uint8_t s1, const uint8_t *payload, uint8_t plen,
 						if (++chCnt[g_curSlot] >= 12 &&
 						    want != g_usbMode &&
 						    modeValid(want) &&
-						    !USBDevice.suspended()) {
+						    // no other way out of a mode a host
+						    // refused (port left suspended)
+						    (!USBDevice.suspended() ||
+						     g_usbMode ==
+							     MODE_XBOX_SERIES)) {
 							// clean detach + reboot into the new mode (releases any held
 							// input on the outgoing device -- see modeSwitchReboot)
 							modeSwitchReboot(want);

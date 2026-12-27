@@ -62,7 +62,10 @@
 #define MODE_PS5_AUTH 13
 // Nintendo Switch 2 Joy-Con 2 (BLE 5.0 L+R + Optical Mouse + 6-axis Gyro)
 #define MODE_SW_JC2 14
-#define MODE_MAX 14
+// Wired Xbox Series X|S controller (045E:0B12) over GIP, for PCs; alone on the bus (no wake mouse / WebUSB):
+// extra interfaces make Windows bugcheck (gip_usb_desc.h)
+#define MODE_XBOX_SERIES 15
+#define MODE_MAX 15
 
 // The two "game" personalities drop the wake-mouse + WebUSB interfaces so the device is a genuine single-HID PS
 // controller (some PC games -- e.g. Fortnite/UE GameInput -- refuse PS classification when extra interfaces are
@@ -98,6 +101,7 @@ static inline uint8_t etypeForMode(uint8_t m)
 	case MODE_XBOX:
 	// OG Xbox Controller S shares the Xbox layout / button config minus guide button
 	case MODE_XBOX_OG:
+	case MODE_XBOX_SERIES:
 		return ET_XBOX;
 	case MODE_SW_HORI:
 	case MODE_SW_PRO:
@@ -241,6 +245,8 @@ extern uint8_t g_loopWorst;
 extern uint16_t g_loopWorstUs;
 
 #define CFG_EXT_STORAGE_BYTES 10u
+// unconfirmed boots into MODE_XBOX_SERIES (gip_guard.h); bytes 0..2 are radio.cpp's
+#define CFG_EXT_GIP_BOOTS 3u
 uint8_t cfgExtRead(uint8_t index);
 void cfgExtWrite(uint8_t index, uint8_t value);
 

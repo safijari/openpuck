@@ -28,6 +28,8 @@ Adafruit_USBD_WebUSB usb_web;
 // the panel sends.
 bool xboxOgVendorControlXfer(uint8_t rhport, uint8_t stage,
 			     const tusb_control_request_t *request);
+bool xboxSeriesVendorControlXfer(uint8_t rhport, uint8_t stage,
+				 const tusb_control_request_t *request);
 extern "C" bool
 __real_tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
 				  const tusb_control_request_t *request);
@@ -37,6 +39,8 @@ __wrap_tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
 {
 	if (g_usbMode == MODE_XBOX)
 		return xinputAuthControl(rhport, stage, request);
+	if (g_usbMode == MODE_XBOX_SERIES)
+		return xboxSeriesVendorControlXfer(rhport, stage, request);
 	if (g_usbMode == MODE_XBOX_OG &&
 	    xboxOgVendorControlXfer(rhport, stage, request))
 		return true;
@@ -145,6 +149,7 @@ static void webusbSendBlob()
 	// 24 = +Switch BLE console wake (jc2_wake: blob p[197] registered,
 	// p[198] state, p[199] enable; fields 103 wake control + 104 enable); the
 	// panel hides its wake UI below 24;
+	// 25 = +Xbox Series X|S (mode 15); no new payload bytes, like 23;
 	// 20 = +per-type trackpad->stick mapping (fields 80..87, blob p[187..194]); 
 	// 19 = +Switch Pro legacy-gyro select (field 38, blob p[186]); the Switch report-rate and
 	// gyro-scale settings (fields 23/24, blob p[54..55]) are GONE -- those bytes read 0; 
@@ -164,7 +169,7 @@ static void webusbSendBlob()
 	// 7 = +raw accel; 
 	// 6 = +swPro120/gyroScale)
 	// clang-format on
-	p[2] = 24;
+	p[2] = 25;
 	p[3] = g_usbMode;
 	p[4] = (uint8_t)g_mDiv;
 	p[5] = (uint8_t)g_mFric;

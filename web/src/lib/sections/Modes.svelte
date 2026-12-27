@@ -15,7 +15,7 @@
 	// These drop WebUSB entirely, so switching to one cuts the panel off with no
 	// way back but a back4+A chord. That is worth a confirmation the other modes
 	// don't get.
-	const CLEAN_MODES = new Set([7, 8, 9, 13]);
+	const CLEAN_MODES = new Set([7, 8, 9, 13, 15]);
 	function switchMode(id: number) {
 		if (!CLEAN_MODES.has(id)) {
 			void device.sendRaw([OP.setMode, id]);
@@ -24,7 +24,7 @@
 		confirming = {
 			title: `Switch to ${MODE_NAMES[id]}?`,
 			body: [
-				'The game/clean PlayStation modes (and PS3 / PS5 console) drop WebUSB + host-wake, so THIS PANEL WILL DISCONNECT and cannot reach the device while it is in this mode.',
+				'The game/clean PlayStation modes, PS3, PS5 console and Xbox Series X|S drop WebUSB + host-wake, so THIS PANEL WILL DISCONNECT and cannot reach the device while it is in this mode.',
 				'To get back, chord on the controller: hold all four back paddles (L4+R4+L5+R5) + A to return to Steam mode.',
 			],
 			confirmLabel: 'Switch and lose the panel',

@@ -98,6 +98,14 @@ describe('parseBlob', () => {
 		});
 	});
 
+	it('gates the Xbox Series cap at v25', () => {
+		const p = buildBlob();
+		p[0] = 24;
+		expect(parseBlob(p).caps.xboxSeries).toBe(false);
+		p[0] = 25;
+		expect(parseBlob(p).caps.xboxSeries).toBe(true);
+	});
+
 	it('gates the post-v17 features off on a v17 puck', () => {
 		expect(s.caps).toMatchObject({
 			panelUpdate: true,

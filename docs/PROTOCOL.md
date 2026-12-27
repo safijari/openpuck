@@ -506,6 +506,7 @@ Status blob payload:
 Later fields are appended (the version byte says how far the payload goes). Version 23 appends nothing —
 it is a capability marker: ≥ 23 also means the firmware carries mode 14 (Switch 2 Joy-Con 2 over BLE) and
 the non-persistent field-102 pair trigger, and the panel keeps its Joy-Con 2 options hidden below it.
+Version 25 is the same kind of marker, for mode 15 (Xbox Series X|S).
 From version 20 the tail carries
 the per-emulated-type trackpad-to-stick mapping at payload bytes 187..194 — two bytes per type
 (`{left pad, right pad}`), each `0` off / `1` left stick / `2` right stick. Set with

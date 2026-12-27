@@ -854,6 +854,13 @@ static void stringDescriptors()
 					      bytes[0] == 178);
 					CHECK(bytes[176] == '.' &&
 					      bytes[177] == 0);
+				} else if (mode == MODE_XBOX_SERIES &&
+					   index == 0xEE) {
+					// MS OS 1.0 string (gip_usb_desc.h)
+					CHECK(stringDelegations == before);
+					CHECK(descriptor[0] == 0x0312 &&
+					      descriptor[1] == 'M' &&
+					      descriptor[8] == 0x90);
 				} else {
 					CHECK(stringDelegations == before + 1);
 					CHECK(delegatedIndex == index);

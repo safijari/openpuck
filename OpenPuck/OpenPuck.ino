@@ -28,6 +28,7 @@ using namespace Adafruit_LittleFS_Namespace;
 #include "bonds.h"
 #include "radio.h"
 #include "controllers.h"
+#include "mode_xbox_series.h"
 #include "haptics.h"
 #include "rf_link.h"
 #include "puck_hid.h" // puckCmdLogDrain()
@@ -67,10 +68,11 @@ using namespace Adafruit_LittleFS_Namespace;
 static uint8_t g_usbCfgDesc[512];
 
 // Per-mode USB serial suffix (modes 1..MODE_MAX: X=xbox N=hori L=lizard P=swpro S=ps5 G=hidgyro Q=ps5game
-// D=ds4game 3=ps3 O=original-xbox J=dinput I=sinput K=ps5 console via auth adapter 2=joycon2 ble).
+// D=ds4game 3=ps3 O=original-xbox J=dinput I=sinput K=ps5 console via auth adapter 2=joycon2 ble
+// R=xbox series x|s).
 // 'C' is reserved for the CDC mode, see puck_hid.cpp
-static const char MODE_SUFFIX[] = { 'X', 'N', 'L', 'P', 'S', 'G', 'Q',
-				    'D', '3', 'O', 'J', 'I', 'K', '2' };
+static const char MODE_SUFFIX[] = { 'X', 'N', 'L', 'P', 'S', 'G', 'Q', 'D',
+				    '3', 'O', 'J', 'I', 'K', '2', 'R' };
 // Fixed-interface flags captured at boot so usbReenumerate (dynamic mount, no reboot) replays them.
 static bool s_dynWantWebusb = false, s_dynWantWakeMouse = false;
 
@@ -151,6 +153,7 @@ void setup()
 	factoryResetOnce(OPK_GIT_HASH);
 #endif
 	loadCfg();
+	xboxSeriesBootGuard(); // before anything reads g_usbMode
 	rfApplyStartupLastGoodChannel();
 	loadBonds();
 	// Lizard (desktop) keyboard/mouse binding table. Custom remapping applies ONLY in pure
@@ -189,7 +192,8 @@ void setup()
 	// clean-PS modes skip BOTH the wake mouse and WebUSB -- no config panel / host-wake; chord back to Steam
 	// (back-paddle 4 + A) to reach the panel. Normal MODE_PS5 / MODE_HIDGYRO keep wake + panel.
 	const bool psClean = modeIsCleanPS(g_usbMode);
-	const bool xboxClean = g_usbMode == MODE_XBOX;
+	const bool xboxClean = g_usbMode == MODE_XBOX ||
+			       g_usbMode == MODE_XBOX_SERIES;
 	const bool dynamic = g_active->dynamicMount();
 
 	if (dynamic) {
@@ -264,6 +268,7 @@ void setup()
 		USBDevice.setConfigurationAttribute(psClean ? 0x80 :
 							      (0x80 | 0x20));
 
+		xboxSeriesCheckBeforeAttach();
 		// re-attach with the final descriptor (host re-reads it fresh -> deterministic enumeration)
 		USBDevice.attach();
 	}
@@ -280,14 +285,22 @@ void setup()
 	webusbInit(); // also drain the WebUSB status blob from the usbd task (its flush() can block loop() too)
 	hapticInit();
 	static const char *MODE_NAME[] = {
-		"STEAM(puck)",		 "XBOX(xinput+mouse)",
-		"SWITCH(horipad)",	 "LIZARD(puck kb/mouse)",
-		"SWITCH(pro+gyro)",	 "PS5(dualsense)",
-		"HIDGYRO(ds4+motion)",	 "PS5(dualsense,game/clean)",
-		"DS4(ds4,game/clean)",	 "PS3(dualshock3/sixaxis)",
-		"XBOX-OG(controller s)", "DINPUT(joystick+motion)",
-		"SINPUT(sdl-native)",	 "PS5(console via auth adapter)",
-		"SWITCH2(joycon2+mouse)"
+		"STEAM(puck)",
+		"XBOX(xinput+mouse)",
+		"SWITCH(horipad)",
+		"LIZARD(puck kb/mouse)",
+		"SWITCH(pro+gyro)",
+		"PS5(dualsense)",
+		"HIDGYRO(ds4+motion)",
+		"PS5(dualsense,game/clean)",
+		"DS4(ds4,game/clean)",
+		"PS3(dualshock3/sixaxis)",
+		"XBOX-OG(controller s)",
+		"DINPUT(joystick+motion)",
+		"SINPUT(sdl-native)",
+		"PS5(console via auth adapter)",
+		"SWITCH2(joycon2+mouse)",
+		"XBOX-SERIES(gip)",
 	};
 	Serial.printf("# copycat up: unit=%s board=%s, mode=%s\n", g_unit,
 		      g_board,
