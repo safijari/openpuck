@@ -86,6 +86,7 @@ def main():
     cpp_sources = [
         OPENPUCK_DIR / "jc2_pad_mouse.cpp",
         OPENPUCK_DIR / "jc2_esb_coex.cpp",
+        OPENPUCK_DIR / "jc2_wake.cpp",
         OPENPUCK_DIR / "mode_joycon2_ble.cpp",
         TEST_SRC,
     ]

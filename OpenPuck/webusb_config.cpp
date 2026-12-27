@@ -12,6 +12,7 @@
 #include "fault_diag.h"
 #include "fw_update.h"
 #include "mode_joycon2_ble.h"
+#include "jc2_wake.h"
 #include "usb_tx.h"
 #include "usb_mount.h" // modeSwitchReboot()
 #include "xinput_auth.h"
@@ -106,7 +107,10 @@ static bool boardCommand(uint8_t op)
 //                [v21: p[53] rumble strength as PERCENT/2 (field 22, revived); p[195] rumble style
 //                 (field 39, RUMBLE_STYLE_* in haptics.h)]
 //                [v22: p[196] RF recovery status/journal transport capability marker (0x52)]
-#define WB_PAYLEN 195
+//                [v24: p[197] Switch BLE console-wake registered flag (jc2_wake); p[198] wake excursion
+//                 state (Jc2WakeState: 0 idle, 1 advertising, 2 unlocking, 3 registering, 4 teardown);
+//                 p[199] wake enable (g_swWakeEn)]
+#define WB_PAYLEN 198
 // The blob send is drop-on-full (never blocks loop), so the vendor TX FIFO MUST be able to hold a whole blob
 // -- otherwise tud_vendor_write_available() never reaches the frame size and EVERY frame is dropped (blank
 // panel / stale mappings). The Makefile sets -DCFG_TUD_VENDOR_TX_BUFSIZE=256; guard it here so a build without
@@ -138,6 +142,9 @@ static void webusbSendBlob()
 	// 22 = +RF recovery capability marker at blob p[196];
 	// 23 = +Switch 2 Joy-Con 2 (mode 14, non-persistent field-102 pair trigger); no new payload bytes --
 	// the version byte IS the advertisement, and the panel hides its Joy-Con 2 UI below 23;
+	// 24 = +Switch BLE console wake (jc2_wake: blob p[197] registered,
+	// p[198] state, p[199] enable; fields 103 wake control + 104 enable); the
+	// panel hides its wake UI below 24;
 	// 20 = +per-type trackpad->stick mapping (fields 80..87, blob p[187..194]); 
 	// 19 = +Switch Pro legacy-gyro select (field 38, blob p[186]); the Switch report-rate and
 	// gyro-scale settings (fields 23/24, blob p[54..55]) are GONE -- those bytes read 0; 
@@ -157,7 +164,7 @@ static void webusbSendBlob()
 	// 7 = +raw accel; 
 	// 6 = +swPro120/gyroScale)
 	// clang-format on
-	p[2] = 23;
+	p[2] = 24;
 	p[3] = g_usbMode;
 	p[4] = (uint8_t)g_mDiv;
 	p[5] = (uint8_t)g_mFric;
@@ -343,6 +350,15 @@ static void webusbSendBlob()
 	// v22: append-only RF recovery transport capability. p[181] remains the
 	// upstream Steam Machine toggle; older RF builds used that byte for 0x52.
 	p[196] = 0x52;
+	// v24: Switch BLE console wake. All are plain RAM reads (the registered
+	// flag is a cache jc2WakePoll refreshes in loop context; mode 14's armed
+	// flag is its own device field) -- this runs on the usbd task, whose
+	// stack is the hang suspect above.
+	p[197] = jc2WakeRegistered() ? 1 : 0;
+	p[198] = (uint8_t)(g_usbMode == MODE_SW_JC2 && jc2ModeWakeArmed() ?
+				   JC2_WAKE_ARMED :
+				   jc2WakeState());
+	p[199] = g_swWakeEn ? 1 : 0;
 	// CRITICAL: usb_web.write() SPINS (`while (remain && _connected) yield();`) until the IN FIFO drains or the
 	// panel disconnects. If the panel holds the WebUSB interface open but stops reading its IN endpoint -- a
 	// backgrounded tab, or the host briefly not servicing transferIn under load -- the FIFO never empties and
@@ -1339,6 +1355,23 @@ void webusbPoll()
 						jc2PulseGripLR(2500u);
 					}
 					persist = false;
+					break;
+
+				// Switch BLE console wake (jc2_wake): 1 = registration
+				// excursion (Change Grip/Order), 2 = wake now. Mode-gated
+				// inside -- the excursion borrows NRF_RADIO, which only
+				// Switch Pro's pollRadioCoex hands over.
+				case 103:
+					if (v == 1u)
+						jc2WakeRegisterStart(millis());
+					else if (v == 2u)
+						jc2WakeRequest(millis());
+					persist = false;
+					break;
+
+				// Console-wake enable toggle; persisted in the Cfg tail.
+				case 104:
+					g_swWakeEn = v ? 1 : 0;
 					break;
 				}
 				if (persist)

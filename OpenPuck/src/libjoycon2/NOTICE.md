@@ -28,3 +28,23 @@ Protocol notes and Switch 2 Joy-Con 2 BLE / GATT / report documentation live in
   for 2.4 GHz Steam Controller ESB coexistence.
 - To update to a newer upstream release, run:
   `./tools/sync-libjoycon2.sh https://github.com/bmmund/libjoycon2.git <tag>`
+
+## OpenPuck delta (local patches on top of v0.1.0)
+
+The vendored copy carries small local patches for the Switch-mode BLE console
+wake (`jc2_wake.cpp`). Re-apply these after any `sync-libjoycon2.sh` run, and
+consider upstreaming them -- they are generic "wake a sleeping console"
+primitives, not OpenPuck-specific:
+
+1. `jc2_proto.h/.c` -- `jc2_proto_adv_set_wake()`: sets/clears the Switch 2
+   wake-request byte (0x81) at adv31[16] (payload[9] of the Nintendo 0x0553
+   manufacturer data), as captured off real hardware (see pair-raught's
+   `build_adv_data`).
+2. `joycon2.h/.c` -- `jc2_device_t.wake_pending` / `.halted`,
+   `jc2_request_wake()`, and `jc2_halt()`: arm the wake byte in every
+   (re)started advert, and freeze the advert/reconnect FSM after an excursion
+   so `jc2_poll()` only drains LL events and flushes a dirty bond instead of
+   advertising forever and holding the radio. `jc2_request_wake(..., false)`
+   rebuilds a live advert too, so a disarmed wake byte does not linger.
+
+Everything else is upstream v0.1.0 unmodified.

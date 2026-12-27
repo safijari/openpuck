@@ -48,6 +48,23 @@ Similarly you can hold all 4 back buttons and press Y to switch (teehee) over to
 | WebUSB panel → mode 13 | PS5 console (auth adapter) | Real PS5 via a P5General auth adapter on a MAX3421E; extra hardware, see [docs/PS5_AUTH.md](docs/PS5_AUTH.md) |
 | WebUSB panel → mode 14 | Switch 2 Joy-Con 2 (BLE) | Wireless paired Joy-Con 2 (L + R) over BLE 5.0 + trackpad optical mouse (via [libjoycon2](https://github.com/bmmund/libjoycon2)) |
 
+**Switch Pro mode can also wake a sleeping Switch 2** (the USB link alone can't — a sleeping
+console only answers BLE from a controller it has registered). Hold **QAM** (the 3-dot button)
+for half a second: the puck briefly borrows the radio, advertises as its registered Joy-Con 2
+(R) identity with the console's wake byte set, lets the console connect, presses HOME + B to
+clear the lock screen, then hands the radio straight back — the controller goes silent for the
+few seconds it takes and re-acquires on its own. Register once from the web panel (Switch tab →
+**Console wake** → Register console; then open Controllers → Change Grip/Order on the console).
+The bond is shared with Joy-Con 2 mode, so registering in either arms both; a wake that gets no
+answer gives up after 15 s. **Joy-Con 2 mode (14) wakes the same way** — its BLE link is already
+primary, so a held QAM there just arms the wake byte in the mode's own reconnect advert and
+disarms on reconnect or give-up; no radio handover. In both modes: if host-sleep autopower-off
+turned the controller off while the console slept, press Steam once first — the powered-off
+controller turns back on and re-links (the autopower-off fires once per suspend, so the
+returning controller stays on). The mechanism is [pair-raught](https://github.com/Inriconus/pair-raught)'s
+wake macro, run on the same vendored [libjoycon2](https://github.com/bmmund/libjoycon2) stack
+as mode 14.
+
 **DirectInput mode** exists because Steam Input funnels everything through XInput, so only a handful of the
 controller's analog inputs can be live at once — a problem for flight and space sims, which bind axes through
 DirectInput. DirectInput itself caps a device at 8 axes, so this mode presents the controller as **two**
