@@ -13,10 +13,11 @@
 	import Desktop from '$lib/sections/Desktop.svelte';
 	import { ui, type SectionId } from '$lib/state/ui.svelte';
 	import type { Component } from 'svelte';
-	import { device, supported } from '$lib/state/device.svelte';
+	import { bleSupported, device, supported, usbSupported } from '$lib/state/device.svelte';
 	import { pair } from '$lib/state/pair.svelte';
 	import { rf } from '$lib/state/rf.svelte';
 	import { logs } from '$lib/state/log.svelte';
+	import BluetoothIcon from '@lucide/svelte/icons/bluetooth';
 	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
 
 	const EAGER = {
@@ -73,7 +74,8 @@
 			<div class="max-w-md text-center">
 				<h1 class="mb-2 text-lg font-semibold">This browser can't talk to the puck</h1>
 				<p class="text-app-muted text-sm">
-					The panel needs WebUSB, which is available in Chrome and Edge. Firefox and Safari do not implement it.
+					The panel needs WebUSB or Web Bluetooth, which are available in Chrome and Edge. Firefox and Safari implement
+					neither.
 				</p>
 			</div>
 		</div>
@@ -132,9 +134,30 @@
 								First connect uses the Chrome/Edge device picker; reconnects are automatic. If the picker is empty, quit
 								any app holding the device or replug.
 							</p>
-							<button type="button" class="btn preset-filled-primary-500" onclick={() => device.connect()}>
-								{device.conn === 'connecting' ? 'Connecting…' : 'Connect'}
-							</button>
+							<div class="flex flex-wrap items-center justify-center gap-2">
+								{#if usbSupported}
+									<button type="button" class="btn preset-filled-primary-500" onclick={() => device.connect()}>
+										{device.conn === 'connecting' ? 'Connecting…' : 'Connect'}
+									</button>
+								{/if}
+								{#if bleSupported}
+									<button
+										type="button"
+										class="btn flex items-center gap-1.5 {usbSupported
+											? 'preset-tonal-primary'
+											: 'preset-filled-primary-500'}"
+										onclick={() => device.connectBle()}
+									>
+										<BluetoothIcon size={16} /> Connect over Bluetooth
+									</button>
+								{/if}
+							</div>
+							{#if bleSupported}
+								<p class="text-app-muted mt-3 max-w-lg text-xs">
+									Bluetooth reaches a puck that is plugged into something else — a console, a dock, a TV. It is off
+									until you enable <strong>Bluetooth access</strong> on the Overview page over USB once.
+								</p>
+							{/if}
 							<p class="text-app-muted mt-4 max-w-lg text-xs">
 								On Linux, a puck that stays "disconnected" after the picker is usually a udev permissions issue — see <a
 									class="text-primary-700-300 hover:underline"

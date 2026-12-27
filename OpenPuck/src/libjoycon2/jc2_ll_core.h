@@ -40,6 +40,27 @@ typedef struct {
 	void *user_ctx;
 } jc2_ll_callbacks_t;
 
+/*
+ * OpenPuck delta (see NOTICE.md): host profile override.
+ *
+ * The stack ships one host personality, the Joy-Con 2 GATT server in jc2_att.c.
+ * An integrator that needs the Link Layer for a different peripheral installs a
+ * profile instead: every reassembled L2CAP frame (any CID, not only ATT) is
+ * then handed to l2cap_rx and jc2_att.c is bypassed, and ll_features replaces
+ * the Joy-Con 2 LL_FEATURE_RSP mask, which advertises procedures a generic
+ * central would go on to start. l2cap_rx runs in the bottom-half context;
+ * replies go out through jc2_ll_send_l2cap(). The struct is not copied and must
+ * outlive its installation. NULL restores the Joy-Con 2 profile.
+ */
+typedef struct {
+	void (*l2cap_rx)(uint8_t side, uint16_t cid, const uint8_t *data,
+			 uint16_t len, void *user_ctx);
+	const uint8_t *ll_features; /* 8 octets, NULL = Joy-Con 2 mask */
+	void *user_ctx;
+} jc2_ll_profile_t;
+
+void jc2_ll_set_profile(const jc2_ll_profile_t *profile);
+
 typedef struct {
 	uint8_t len;
 	uint8_t is_term;
@@ -163,6 +184,8 @@ const jc2_evt_log_t *jc2_ll_get_evt_log(uint8_t *out_max_len);
 
 bool jc2_ll_enqueue_ctrl_pdu(jc2_ll_conn_t *c, const uint8_t *data, uint8_t len,
 			     bool is_term);
+bool jc2_ll_enqueue_l2cap(jc2_ll_conn_t *c, uint16_t cid, const uint8_t *data,
+			  uint16_t len, bool is_input_hvn);
 bool jc2_ll_enqueue_l2cap_att(jc2_ll_conn_t *c, const uint8_t *att,
 			      uint16_t len, bool is_input_hvn);
 bool jc2_ll_enqueue_att_ntf(jc2_ll_conn_t *c, uint16_t handle,

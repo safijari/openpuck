@@ -15,7 +15,10 @@
 	const status = $derived(device.status);
 	// Panel updates need status protocol v15+. A dongle is always allowed: it
 	// flashes through the same path but reports its own protocol.
-	const gated = $derived(!!status && !device.isDongle && !status.caps.panelUpdate);
+	const tooOld = $derived(!!status && !device.isDongle && !status.caps.panelUpdate);
+	// The firmware only accepts an image over WebUSB: at BLE rates a ~300 KB
+	// transfer would take minutes, with the radio shared with the controllers.
+	const gated = $derived(tooOld || device.overBle);
 
 	let selected = $state<{ name: string; image: Uint8Array } | null>(null);
 	let factory = $state<Record<string, boolean>>({});
@@ -49,7 +52,7 @@
 				fwup.modal.detail =
 					'This image has no panel-update support — after it, the next update needs UF2 DFU and drag-and-drop.';
 			}
-			await fwup.run(device.transportRef, image);
+			await fwup.run(device.usbTransport, image);
 			fwup.finish(true, 'Rebooting to apply. The panel reconnects itself once the puck returns.');
 		} catch (e) {
 			logs.error(`update failed: ${(e as Error).message}`);
@@ -87,7 +90,17 @@
 </script>
 
 <div class="space-y-4">
-	{#if gated}
+	{#if device.overBle}
+		<div class="border-warning-500 bg-warning-500/10 rounded-container border p-4">
+			<h2 class="text-warning-700-300 flex items-center gap-2 text-sm font-semibold">
+				<TriangleAlertIcon size={16} /> Firmware updates need a USB connection
+			</h2>
+			<p class="text-app-muted mt-1 text-xs">
+				You are connected over Bluetooth, which the puck does not accept firmware over. Plug the puck into this computer
+				and the panel switches to USB on its own.
+			</p>
+		</div>
+	{:else if tooOld}
 		<div class="border-error-500 bg-error-500/10 rounded-container border p-4">
 			<h2 class="text-error-700-300 flex items-center gap-2 text-sm font-semibold">
 				<TriangleAlertIcon size={16} /> Panel updates not supported by this firmware

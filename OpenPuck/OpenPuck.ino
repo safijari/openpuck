@@ -43,6 +43,7 @@ using namespace Adafruit_LittleFS_Namespace;
 #include "fault_diag.h"
 #include "fw_update.h"
 #include "usb_tx.h"
+#include "ble_console.h"
 #include <stdio.h>
 
 #if CFG_TUD_HID < 4
@@ -114,6 +115,7 @@ void modeSwitchReboot(uint8_t mode)
 	if (modeValid(mode))
 		saveMode(
 			mode); // 0xFF / invalid => keep the current mode (bond-import reboot)
+	bleConsoleGoodbye();
 	if (USBDevice.mounted())
 		USBDevice.detach();
 	delay(60); // let the host see the disconnect before the pullup returns on reset
@@ -145,6 +147,7 @@ void setup()
 	for (int s = 0; s < NSLOT; s++)
 		rfGenSessionAddr(s);
 	InternalFS.begin();
+	fsRepair();
 #if OPK_FACTORY_RESET
 	// Recovery build (-DOPK_FACTORY_RESET=1): wipe ALL persistent storage ONCE on the first boot after flashing,
 	// then persist normally (tracked by a git-hash tag so it does NOT wipe every boot). See config.h / config.cpp.
@@ -379,19 +382,23 @@ void loop()
 	acc[1] += (uint32_t)(micros() - t);
 	t = micros();
 	faultDiagSetStage(2);
-	serialConsolePoll();
-	acc[2] += (uint32_t)(micros() - t);
-	t = micros();
-	if (g_active && g_active->pollRadioCoex()) {
-		acc[4] += (uint32_t)(micros() - t);
-	} else {
-		faultDiagSetStage(3);
-		rfDiagTask();
-		acc[3] += (uint32_t)(micros() - t);
+	// See the non-logging loop below for the radio bracket.
+	if (rfRadioEnter()) {
+		serialConsolePoll();
+		acc[2] += (uint32_t)(micros() - t);
 		t = micros();
-		faultDiagSetStage(4);
-		rfLinkTask();
-		acc[4] += (uint32_t)(micros() - t);
+		if (g_active && g_active->pollRadioCoex()) {
+			acc[4] += (uint32_t)(micros() - t);
+		} else {
+			faultDiagSetStage(3);
+			rfDiagTask();
+			acc[3] += (uint32_t)(micros() - t);
+			t = micros();
+			faultDiagSetStage(4);
+			rfLinkTask();
+			acc[4] += (uint32_t)(micros() - t);
+		}
+		rfRadioLeave();
 	}
 	t = micros();
 	faultDiagSetStage(5);
@@ -409,6 +416,8 @@ void loop()
 	faultDiagSetStage(8);
 	usbTxPump(); // drain queued device->host reports HERE, in loop -- never off-loop (jitters the RF poll)
 	puckCmdLogDrain(); // print captured USB feature commands (diagnostic; no-op unless g_cmdCapture)
+	faultDiagSetStage(9);
+	bleConsoleTask();
 	loops++;
 	if (millis() - secMs >= 1000) {
 		g_loopPeriodUs = loops ? (uint16_t)(1000000UL / loops) : 0;
@@ -435,12 +444,20 @@ void loop()
 	if (g_active)
 		g_active->task();
 	faultDiagSetStage(2);
-	serialConsolePoll();
-	if (!(g_active && g_active->pollRadioCoex())) {
-		faultDiagSetStage(3);
-		rfDiagTask();
-		faultDiagSetStage(4);
-		rfLinkTask();
+	// Everything that drives NRF_RADIO for the controller link runs inside
+	// one radio bracket (radio.h): with the BLE config console up, this
+	// pass skips the radio when a BLE event is too close to fit a cycle in.
+	// The serial console is inside because its RF debug commands key the
+	// radio directly.
+	if (rfRadioEnter()) {
+		serialConsolePoll();
+		if (!(g_active && g_active->pollRadioCoex())) {
+			faultDiagSetStage(3);
+			rfDiagTask();
+			faultDiagSetStage(4);
+			rfLinkTask();
+		}
+		rfRadioLeave();
 	}
 	faultDiagSetStage(5);
 	hapticTask();
@@ -454,5 +471,7 @@ void loop()
 	faultDiagSetStage(8);
 	usbTxPump(); // drain queued device->host reports HERE, in loop -- never off-loop (jitters the RF poll)
 	puckCmdLogDrain(); // print captured USB feature commands (diagnostic; no-op unless g_cmdCapture)
+	faultDiagSetStage(9);
+	bleConsoleTask();
 #endif
 }

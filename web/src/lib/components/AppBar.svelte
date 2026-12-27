@@ -1,4 +1,5 @@
 <script lang="ts">
+	import BluetoothIcon from '@lucide/svelte/icons/bluetooth';
 	import BombIcon from '@lucide/svelte/icons/bomb';
 	import CableIcon from '@lucide/svelte/icons/cable';
 	import CheckIcon from '@lucide/svelte/icons/check';
@@ -15,7 +16,7 @@
 	import UsbIcon from '@lucide/svelte/icons/usb';
 	import { Menu, Portal } from '@skeletonlabs/skeleton-svelte';
 	import type { Component } from 'svelte';
-	import { device } from '$lib/state/device.svelte';
+	import { bleSupported, device, usbSupported } from '$lib/state/device.svelte';
 	import { DONGLE_SECTIONS, SECTIONS, ui } from '$lib/state/ui.svelte';
 	import { panels, type PanelId } from '$lib/state/panels.svelte';
 	import { theme } from '$lib/state/theme.svelte';
@@ -44,6 +45,8 @@
 		icon: Component;
 		debugOnly?: boolean;
 		puckOnly?: boolean;
+		/** Leaves the puck needing a cable, so the firmware refuses it over BLE. */
+		usbOnly?: boolean;
 		run: () => Promise<void>;
 	})[] = [
 		{
@@ -63,6 +66,7 @@
 		},
 		{
 			id: 'dfuSerial',
+			usbOnly: true,
 			label: 'Serial DFU',
 			icon: CableIcon,
 			title: 'Reboot into serial DFU?',
@@ -75,6 +79,7 @@
 		},
 		{
 			id: 'dfuUf2',
+			usbOnly: true,
 			label: 'UF2 DFU',
 			icon: HardDriveDownloadIcon,
 			title: 'Reboot into the UF2 bootloader?',
@@ -87,6 +92,7 @@
 		},
 		{
 			id: 'factoryErase',
+			usbOnly: true,
 			label: 'Factory erase',
 			icon: EraserIcon,
 			puckOnly: true,
@@ -108,6 +114,7 @@
 		},
 		{
 			id: 'wipeBoard',
+			usbOnly: true,
 			label: 'Wipe board',
 			icon: BombIcon,
 			danger: true,
@@ -135,7 +142,7 @@
 			logs.warn('not connected');
 			return;
 		}
-		const { id, label, icon, debugOnly, puckOnly, run, ...spec } = a;
+		const { id, label, icon, debugOnly, puckOnly, usbOnly, run, ...spec } = a;
 		confirming = { ...spec, onConfirm: () => void run() };
 	}
 
@@ -146,7 +153,9 @@
 	// The monitor panels stay in their dropdown at every width -- they are toggles,
 	// not one-shot actions, and the checkmark list reads better than three pills.
 	const shownActions = $derived(
-		DEVICE_ACTIONS.filter((a) => (!a.debugOnly || ui.debug) && !(a.puckOnly && device.isDongle)),
+		DEVICE_ACTIONS.filter(
+			(a) => (!a.debugOnly || ui.debug) && !(a.puckOnly && device.isDongle) && !(a.usbOnly && device.overBle),
+		),
 	);
 </script>
 
@@ -191,7 +200,7 @@
 			class="shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold
 			{device.connected ? 'bg-success-100-900 text-success-700-300' : 'bg-error-100-900 text-error-700-300'}"
 		>
-			{CONN_LABEL[device.conn]}
+			{CONN_LABEL[device.conn]}{device.overBle ? ' · Bluetooth' : ''}
 		</span>
 	{/if}
 
@@ -298,32 +307,46 @@
 		<Portal>
 			<Menu.Positioner class="z-50">
 				<Menu.Content class="bg-app-card border-app-line rounded-container min-w-52 border p-1 shadow-xl">
-					{#each DEVICE_ACTIONS as a (a.id)}
-						{#if (!a.debugOnly || ui.debug) && !(a.puckOnly && device.isDongle)}
-							<Menu.Item
-								value={a.id}
-								onclick={() => pick(a)}
-								class="rounded-base cursor-pointer px-2.5 py-1.5 text-sm
+					{#each shownActions as a (a.id)}
+						<Menu.Item
+							value={a.id}
+							onclick={() => pick(a)}
+							class="rounded-base cursor-pointer px-2.5 py-1.5 text-sm
 									{a.danger ? 'text-error-700-300 hover:bg-error-500/15' : 'hover:bg-app-hover'}
 									{device.connected ? '' : 'pointer-events-none opacity-40'}"
-							>
-								{a.label}
-							</Menu.Item>
-						{/if}
+						>
+							{a.label}
+						</Menu.Item>
 					{/each}
 				</Menu.Content>
 			</Menu.Positioner>
 		</Portal>
 	</Menu>
 
-	<button
-		type="button"
-		class="btn preset-filled-primary-500 flex items-center gap-1.5 text-sm"
-		onclick={() => device.connect()}
-	>
-		<PlugZapIcon size={15} />
-		<span class="hidden sm:inline">{device.connected ? 'Reconnect' : 'Connect'}</span>
-	</button>
+	{#if bleSupported}
+		<button
+			type="button"
+			class="btn flex items-center gap-1.5 text-sm {usbSupported
+				? 'preset-tonal-primary'
+				: 'preset-filled-primary-500'}"
+			onclick={() => device.connectBle()}
+			title="Connect over Bluetooth"
+			aria-label="Connect over Bluetooth"
+		>
+			<BluetoothIcon size={15} />
+			{#if !usbSupported}<span class="hidden sm:inline">Connect</span>{/if}
+		</button>
+	{/if}
+	{#if usbSupported}
+		<button
+			type="button"
+			class="btn preset-filled-primary-500 flex items-center gap-1.5 text-sm"
+			onclick={() => device.connect()}
+		>
+			<PlugZapIcon size={15} />
+			<span class="hidden sm:inline">{device.connected ? 'Reconnect' : 'Connect'}</span>
+		</button>
+	{/if}
 </header>
 
 <ConfirmDialog spec={confirming} onCancel={() => (confirming = null)} />

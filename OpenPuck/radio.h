@@ -62,6 +62,17 @@ extern uint8_t g_balen; // ESB 5-byte addr
 // false = bitrev8 prefix (ESB addr_conv); true = raw prefix byte
 extern bool g_prefixRaw;
 
+// ---- sharing NRF_RADIO with the BLE config console (ble_console.cpp) ----
+// While the console's Link Layer runs, BLE events fire from priority-0 IRQs on
+// the central's schedule, and an ESB operation started under one retunes the
+// radio mid-packet. Every ESB radio touch therefore sits between rfRadioEnter()
+// (false = a BLE event is due: skip the radio this pass) and rfRadioLeave(),
+// which holds the Link Layer off for the duration. loop() brackets the RF tasks;
+// code reached from outside that bracket takes its own. Nestable, loop context
+// only, and a plain `true` whenever the console is not running.
+bool rfRadioEnter();
+void rfRadioLeave();
+
 uint8_t rfBitrev8(uint8_t x);
 // Access address (IBEX FUN_00037530): BASE0 = bitrev8 each base byte packed big-endian; PREFIX0 = raw or
 // bitrev8 prefix per g_prefixRaw. "ibex" 69 62 65 78 -> BASE0=0x9646A61E, PREFIX0=0x10.

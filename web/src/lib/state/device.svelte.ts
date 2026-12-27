@@ -1,6 +1,7 @@
 import { parseBlob, STAGE_NAMES, type DeviceStatus } from '$lib/protocol/blob';
 import { buildBlob, buildDongleFrame, FIXTURE_LIZARD } from '$lib/protocol/fixtures';
-import { Transport, MARK_BONDS, MARK_PAIRED } from '$lib/usb/transport';
+import { Transport, MARK_BONDS, MARK_PAIRED, type PuckTransport, type TransportEvents } from '$lib/usb/transport';
+import { BleTransport, bleSupported } from '$lib/ble/transport';
 import {
 	BK_OP,
 	BOND_FRAME_MIN,
@@ -32,6 +33,8 @@ import { diag } from '$lib/state/diag.svelte';
 import { DONGLE_OP, parseDongleStatus, type DongleStatus } from '$lib/protocol/dongle';
 
 export type ConnState = 'disconnected' | 'connecting' | 'connected' | 'lost';
+/** What the live connection runs over. */
+export type Carrier = 'usb' | 'ble';
 
 /** Status poll cadence, matching the original panel. */
 const POLL_MS = 600;
@@ -58,8 +61,20 @@ class DeviceState {
 	/** Raw last payload, kept for the backup export which replays every field. */
 	lastBlob: Uint8Array | null = null;
 
-	private transport: Transport;
+	/**
+	 * Which carrier the panel is talking over. USB wins when both are possible:
+	 * it is faster, and the only one that can update firmware.
+	 */
+	carrier = $state<Carrier>('usb');
+
+	private usb: Transport;
+	private ble: BleTransport;
+	/** The carrier in use; everything below the connect calls goes through this. */
+	private get transport(): PuckTransport {
+		return this.carrier === 'ble' ? this.ble : this.usb;
+	}
 	private polling = false;
+	private pollGen = 0;
 	private inflight = false;
 	private lastBlobTs = 0;
 	private hbLostEpisode = false;
@@ -92,46 +107,71 @@ class DeviceState {
 	onStatus: ((s: DeviceStatus) => void) | null = null;
 
 	constructor() {
-		this.transport = new Transport(
-			{
-				onOpen: ({ isDongle, serial }) => {
-					this.isDongle = isDongle;
-					this.dongle = null;
-					this.serial = serial;
-					this.conn = 'connected';
-					this.hardWedge = null;
-					this.lastBlobTs = 0;
-					this.hbLostEpisode = false;
-					this.lizardLoaded = false;
-					void this.startPolling();
-				},
-				onGone: () => {
-					this.polling = false;
-					this.conn = 'lost';
-					this.status = null;
-					this.lastBlobTs = 0;
-					this.hbLostEpisode = false;
-					this.hardWedge = null;
-					logs.warn('device disconnected (mode-switch / watchdog reboot) — auto-reconnecting when it returns');
-					trail.add('device disconnected — reset or replug; reason logged on reconnect');
-				},
-				onWedge: ({ stage, stallMs }) => {
-					const name = STAGE_NAMES[stage] ?? `stage ${stage}`;
-					trail.add(`WEDGED @ ${name} (${stallMs}ms — live 0xA9 report; watchdog reset imminent)`);
-					logs.error(`LOOP WEDGED @ ${name} (stuck ${stallMs}ms) — watchdog reset imminent`);
-				},
+		const events = (carrier: Carrier): TransportEvents => ({
+			onOpen: ({ isDongle, serial }) => {
+				// A cable beats the radio: plugging in mid-session moves the
+				// panel onto USB. Going the other way takes the Bluetooth button.
+				if (carrier === 'usb' && this.carrier === 'ble') this.ble.close();
+				this.carrier = carrier;
+				this.isDongle = isDongle;
+				this.dongle = null;
+				this.serial = serial;
+				this.conn = 'connected';
+				this.hardWedge = null;
+				this.lastBlobTs = 0;
+				this.hbLostEpisode = false;
+				this.lizardLoaded = false;
+				void this.startPolling();
 			},
-			logs,
-		);
+			onGone: () => {
+				// The carrier that was replaced going away is not a disconnect.
+				if (carrier !== this.carrier) return;
+				// Bluetooth dropped with a cable still attached: carry on over it.
+				if (carrier === 'ble' && this.usb.connected) {
+					this.ble.close();
+					this.carrier = 'usb';
+					this.serial = this.usb.device?.serialNumber ?? '?';
+					this.lizardLoaded = false;
+					logs.warn('Bluetooth link lost — back on USB');
+					void this.startPolling();
+					return;
+				}
+				this.polling = false;
+				this.conn = 'lost';
+				this.status = null;
+				this.lastBlobTs = 0;
+				this.hbLostEpisode = false;
+				this.hardWedge = null;
+				logs.warn('device disconnected (mode-switch / watchdog reboot) — auto-reconnecting when it returns');
+				trail.add('device disconnected — reset or replug; reason logged on reconnect');
+			},
+			onWedge: ({ stage, stallMs }) => {
+				const name = STAGE_NAMES[stage] ?? `stage ${stage}`;
+				trail.add(`WEDGED @ ${name} (${stallMs}ms — live 0xA9 report; watchdog reset imminent)`);
+				logs.error(`LOOP WEDGED @ ${name} (stuck ${stallMs}ms) — watchdog reset imminent`);
+			},
+		});
+		this.usb = new Transport(events('usb'), logs);
+		this.ble = new BleTransport(events('ble'), logs);
 	}
 
 	get connected() {
 		return this.conn === 'connected';
 	}
 
-	/** For the firmware runner, which needs the raw endpoint discipline. */
-	get transportRef() {
+	/** The live carrier, for stores that run their own exchanges (the RF card). */
+	get transportRef(): PuckTransport {
 		return this.transport;
+	}
+
+	/** For the firmware runner, which needs WebUSB's raw endpoint discipline. */
+	get usbTransport() {
+		return this.usb;
+	}
+
+	/** Over BLE the firmware refuses everything that ends with the puck needing a cable. */
+	get overBle() {
+		return this.connected && this.carrier === 'ble';
 	}
 
 	get caps() {
@@ -157,14 +197,29 @@ class DeviceState {
 			sendRaw: (b) => this.sendRaw(b),
 			readRaw: (n) => this.transport.readRaw(n),
 		});
-		this.transport.listen();
-		void this.transport.autoConnect();
+		this.usb.listen();
+		void this.usb.autoConnect();
 		setInterval(() => this.checkHeartbeat(), 1000);
 	}
 
 	async connect() {
+		this.ble.close();
+		this.carrier = 'usb';
 		this.conn = 'connecting';
-		const ok = await this.transport.connect();
+		const ok = await this.usb.connect();
+		if (!ok && this.conn === 'connecting') this.conn = 'disconnected';
+	}
+
+	/**
+	 * Connect over the puck's BLE console instead of a cable. The puck only
+	 * advertises it once it has been switched on (field 105), which the first
+	 * time has to happen over USB.
+	 */
+	async connectBle() {
+		// With a puck already on USB this is a deliberate switch of carrier
+		// (or a second puck); the USB session stays as it is until BLE is up.
+		if (!this.usb.connected) this.conn = 'connecting';
+		const ok = await this.ble.connect();
 		if (!ok && this.conn === 'connecting') this.conn = 'disconnected';
 	}
 
@@ -287,9 +342,12 @@ class DeviceState {
 	}
 
 	private async startPolling() {
+		// A carrier handover (BLE -> USB) opens without the old one reporting
+		// gone, so the previous loop is still alive; the generation retires it.
+		const gen = ++this.pollGen;
 		this.polling = true;
 		await this.refresh();
-		while (this.polling && this.transport.connected) {
+		while (this.polling && gen === this.pollGen && this.transport.connected) {
 			await new Promise((r) => setTimeout(r, POLL_MS));
 			await this.refresh();
 		}
@@ -667,5 +725,8 @@ class DeviceState {
 
 /** The connection, the 600ms status poll, and every write to the puck. */
 export const device = new DeviceState();
-/** Whether this browser implements WebUSB at all (Chrome and Edge do). */
-export const supported = typeof navigator !== 'undefined' && 'usb' in navigator;
+/** Whether this browser implements WebUSB (Chrome and Edge do). */
+export const usbSupported = typeof navigator !== 'undefined' && 'usb' in navigator;
+/** Whether this browser can reach a puck at all: over WebUSB, or Web Bluetooth. */
+export const supported = usbSupported || bleSupported;
+export { bleSupported };

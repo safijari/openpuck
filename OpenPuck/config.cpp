@@ -53,6 +53,7 @@ uint8_t g_padHaptics = 1;
 uint8_t g_rumble = 1;
 uint8_t g_ledBright = 0;
 uint8_t g_swWakeEn = 1;
+uint8_t g_bleConsoleEn = 0;
 
 void applyActiveType()
 {
@@ -115,6 +116,8 @@ struct Cfg {
 	uint8_t ext[CFG_EXT_STORAGE_BYTES];
 	// Switch-mode BLE console wake enable (jc2_wake; 0/1; 0xFF short file -> on)
 	uint8_t swWakeEn;
+	// BLE config console enable (ble_console; 0/1; 0xFF short file -> off)
+	uint8_t bleConsoleEn;
 }; // rsvd0 = ex-padSmooth, now the one-shot debug-CDC arm
 
 // Shortest cfg.bin we still accept: the layout as of CFG_MAGIC 0xCF, i.e. everything before the appended tail.
@@ -135,6 +138,73 @@ void cfgExtWrite(uint8_t index, uint8_t value)
 {
 	if (index < CFG_EXT_STORAGE_BYTES)
 		g_cfgExt[index] = value;
+}
+
+// Mirrors lfs_ctz_traverse: true when every block the file's chain names
+// lies inside the filesystem.
+static bool fsChainOk(lfs_t *lfs, lfs_block_t head, lfs_size_t size)
+{
+	const struct lfs_config *c = lfs->cfg;
+
+	if (!size)
+		return true;
+	lfs_off_t b = c->block_size - 8;
+	lfs_off_t index = (size - 1) / b;
+	if (index)
+		index = (size - 1 - 4 * (__builtin_popcount(index - 1) + 2)) /
+			b;
+	for (;;) {
+		if (head >= c->block_count)
+			return false;
+		if (!index)
+			return true;
+		uint32_t heads[2];
+		int count = 2 - (index & 1);
+		if (c->read(c, head, 0, heads, count * 4))
+			return false;
+		if (count == 2 && heads[0] >= c->block_count)
+			return false;
+		head = heads[count - 1];
+		index -= count;
+	}
+}
+
+// A page flush torn by a reset can erase blocks a file still points at. The
+// next block allocation walks every file chain, reads an out-of-range pointer
+// from the erased block and asserts -- so every later save, of any file, spins
+// into a watchdog reset. Such a file's contents are already gone; dropping its
+// directory entry makes the filesystem writable again.
+void fsRepair()
+{
+	enum { MAXBAD = 4, NAMELEN = 34 };
+	char bad[MAXBAD][NAMELEN];
+	int nbad = 0;
+	lfs_t *lfs = InternalFS._getFS();
+	lfs_dir_t dir;
+	struct lfs_info info;
+
+	InternalFS._lockFS();
+	if (lfs_dir_open(lfs, &dir, "/") == 0) {
+		while (nbad < MAXBAD && lfs_dir_read(lfs, &dir, &info) > 0) {
+			char path[NAMELEN];
+			lfs_file_t f;
+
+			if (info.type != LFS_TYPE_REG ||
+			    strlen(info.name) > NAMELEN - 2)
+				continue;
+			path[0] = '/';
+			strcpy(path + 1, info.name);
+			if (lfs_file_open(lfs, &f, path, LFS_O_RDONLY))
+				continue;
+			if (!fsChainOk(lfs, f.head, f.size))
+				strcpy(bad[nbad++], path);
+			lfs_file_close(lfs, &f);
+		}
+		lfs_dir_close(lfs, &dir);
+	}
+	for (int i = 0; i < nbad; i++)
+		lfs_remove(lfs, bad[i]);
+	InternalFS._unlockFS();
 }
 
 void saveCfg()
@@ -159,7 +229,8 @@ void saveCfg()
 		  g_rumbleStyle,
 		  g_suspendOff,
 		  {},
-		  (uint8_t)(g_swWakeEn ? 1 : 0) };
+		  (uint8_t)(g_swWakeEn ? 1 : 0),
+		  (uint8_t)(g_bleConsoleEn ? 1 : 0) };
 	memcpy(c.ext, g_cfgExt, sizeof c.ext);
 	for (int i = 0; i < ET_COUNT; i++) {
 		c.type[i] = g_type[i];
@@ -272,6 +343,9 @@ void loadCfg()
 			// Switch-mode BLE console wake enable (0xFF = predating this tail field -> keep the on default)
 			if (c.swWakeEn <= 1)
 				g_swWakeEn = c.swWakeEn;
+			// BLE config console enable (0xFF = predating this tail field -> stay off)
+			if (c.bleConsoleEn <= 1)
+				g_bleConsoleEn = c.bleConsoleEn;
 
 			// The poll RX window is now FIXED (g_rxWin is const) -- any persisted rxWin10 is ignored.
 		}

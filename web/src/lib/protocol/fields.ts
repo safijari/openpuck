@@ -24,6 +24,8 @@ export const FIELD = {
 	wakeCtl: 103,
 	/** Wake-on-QAM-hold enable. Persists (Cfg tail). */
 	wakeEn: 104,
+	/** BLE config console enable (protocol >= 25). Persists (Cfg tail). */
+	bleConsole: 105,
 	/** RF recovery controls (protocol >= 22); none of these persist, they run a job. */
 	rf: {
 		status: 97,

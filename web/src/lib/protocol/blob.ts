@@ -35,6 +35,7 @@ export const STAGE_NAMES = [
 	'led',
 	'usbmount',
 	'usbtx',
+	'blecon',
 ] as const;
 
 /** Slowest-stage names. Shorter list than STAGE_NAMES -- the firmware only times these. */
@@ -131,7 +132,12 @@ export interface Caps {
 	/** v24: Switch BLE console wake (jc2_wake): blob p[197..199] registered/state/enable +
 	 *  fields 103 (register / wake now) and 104 (enable). */
 	wake: boolean;
+	/** v25: BLE config console (ble_console): blob p[198..199] flags/interval + field 105 (enable). */
+	bleConsole: boolean;
 }
+
+/** Bits of the BLE console flags byte (BLECON_ST_* in ble_console.h). */
+export const BLE_CONSOLE_FLAG = { enabled: 1, running: 2, linked: 4, blocked: 8 } as const;
 
 export interface DeviceStatus {
 	protocol: number;
@@ -186,6 +192,13 @@ export interface DeviceStatus {
 	machine: boolean;
 	/** Switch BLE console wake (jc2_wake); zeros when the puck predates v24. */
 	wake: { registered: boolean; enabled: boolean; state: number };
+	/**
+	 * BLE config console; all false when the puck predates v25. `running` means
+	 * advertising or connected. `blocked` means it is enabled but the BLE stack
+	 * is busy being a Joy-Con 2 (mode 14, or a console-wake excursion).
+	 * `intervalMs` is the live link's connection interval, 0 with no link.
+	 */
+	ble: { enabled: boolean; running: boolean; linked: boolean; blocked: boolean; intervalMs: number };
 }
 
 const u16 = (p: Uint8Array, o: number) => p[o] | (p[o + 1] << 8);
@@ -221,6 +234,7 @@ export function parseBlob(p: Uint8Array): DeviceStatus {
 		machine: protocol >= 21 && p.length > 179,
 		joycon2: protocol >= 23,
 		wake: protocol >= 24 && p.length > 197,
+		bleConsole: protocol >= 25 && p.length > 199,
 		slots: p.length >= 73,
 		slotStats: p.length >= 179,
 		typeConfig: p.length >= 73 + TYPE_COUNT * 9,
@@ -379,6 +393,13 @@ export function parseBlob(p: Uint8Array): DeviceStatus {
 			registered: caps.wake && !!p[195],
 			enabled: caps.wake && p.length > 197 && !!p[197],
 			state: caps.wake && p.length > 196 ? p[196] : 0,
+		},
+		ble: {
+			enabled: caps.bleConsole && !!(p[198] & BLE_CONSOLE_FLAG.enabled),
+			running: caps.bleConsole && !!(p[198] & BLE_CONSOLE_FLAG.running),
+			linked: caps.bleConsole && !!(p[198] & BLE_CONSOLE_FLAG.linked),
+			blocked: caps.bleConsole && !!(p[198] & BLE_CONSOLE_FLAG.blocked),
+			intervalMs: caps.bleConsole ? p[199] : 0,
 		},
 	};
 }
