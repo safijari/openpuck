@@ -388,6 +388,20 @@ driver matches). Dynamic-mount, STREAM-style. **Registers a set-report callback.
 - IMU passes through raw: the SInput wire frame (+x left, +y forward, +z up) IS the SC2's
   own frame, and accel/gyro keep the SAME permutation (the fusion-handedness constraint).
 
+### `mode_xbox_series.cpp` / `mode_xbox_series.h`  (`g_xboxSeriesCtl`, MODE_XBOX_SERIES)
+Wired Xbox Series X|S controller over GIP (045E:0B12). Static mount, PUSH-style, one bond.
+See docs/XBOX_SERIES.md; **never add an interface to this mode** (Windows bugcheck).
+- **usbd task** (class driver `g_gipDriver`): `gip_open` takes all alternates of an interface
+  at once, `gipAltRequest` answers SET/GET_INTERFACE, `gip_xfer` queues host packets in
+  `g_gipUsb.rxQ` (single producer / single consumer) and drains the audio and bulk OUT
+  endpoints; `gipTxDrain` sends `ctrlTxBuf`, then `inTxBuf`.
+- **loop task**: `onReport45` → `gipBuildAndStageInput` (sent only on a change); `task()` runs
+  the boot guard, feeds `gipProtoOnRx`, pulls `gipProtoNextCtrlTx`, ticks the rumble envelopes.
+- **Cross-task**: staged buffers are copied under PRIMASK and checked against
+  `g_gipGeneration`, which every bus reset bumps. `g_gipProto` belongs to the loop task alone:
+  `gipSyncSession` starts it over when the generation has moved.
+- `gip_proto.h`, `gip_usb_desc.h`, `gip_guard.h`, `gip_pad_tone.h` are pure C++, tested by `tools/test-gip.py`.
+
 ### `gamepad_util.cpp` / `gamepad_util.h` — shared report-builders (called from loop task)
 `swStick`, `psNeutralCalib` (writes through `buf[33]`), trackpad→touch mappers
 (`touchPackPads` writes 8 bytes = two 4-byte points), `psButtonsFromSteam` (back-paddle/

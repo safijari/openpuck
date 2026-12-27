@@ -77,6 +77,7 @@ just points at the `OpenPuck` directory). Modules are layered low → high:
 | `puck_hid.{h,cpp}` | **Steam/Lizard** personality: the puck HID slot interfaces, the feature command channel (bond read/write, attributes), the seamless auto-lizard decision, and the USB connection presentation. |
 | `mode_lizard.{h,cpp}` | The lizard keyboard+mouse mapping (rides on the puck interface; not a standalone controller). |
 | `mode_xinput.{h,cpp}` | **Xbox** personality: a custom TinyUSB XInput class driver + right-pad mouse + rumble relay. |
+| `mode_xbox_series.{h,cpp}` | **Xbox Series X\|S** personality: a custom TinyUSB GIP class driver on the genuine wired pad's descriptors (`gip_usb_desc.h`), the protocol in `gip_proto.h`, the boot guard in `gip_guard.h`. See `docs/XBOX_SERIES.md`. |
 | `mode_switch_hori.{h,cpp}` | **Switch HORIPAD** personality (console-friendly, no handshake). |
 | `mode_switch_pro.{h,cpp}` | **Switch Pro** personality: the full Nintendo USB handshake/subcommand state machine + SPI calibration + gyro. |
 | `mode_ps5.{h,cpp}` | **PS5 DualSense** personality: gyro + split trackpad. |

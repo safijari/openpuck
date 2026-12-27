@@ -47,6 +47,7 @@ Similarly you can hold all 4 back buttons and press Y to switch (teehee) over to
 | WebUSB panel → mode 12 | SInput (SDL-native) | Sticks + analog triggers + gyro + both trackpads + battery |
 | WebUSB panel → mode 13 | PS5 console (auth adapter) | Real PS5 via a P5General auth adapter on a MAX3421E; extra hardware, see [docs/PS5_AUTH.md](docs/PS5_AUTH.md) |
 | WebUSB panel → mode 14 | Switch 2 Joy-Con 2 (BLE) | Wireless paired Joy-Con 2 (L + R) over BLE 5.0 + trackpad optical mouse (via [libjoycon2](https://github.com/bmmund/libjoycon2)) |
+| WebUSB panel → mode 15 | Xbox Series X\|S | PC only; impulse triggers + Share, no panel while active, see [docs/XBOX_SERIES.md](docs/XBOX_SERIES.md) |
 
 **Switch Pro mode can also wake a sleeping Switch 2** (the USB link alone can't — a sleeping
 console only answers BLE from a controller it has registered). Hold **QAM** (the 3-dot button)

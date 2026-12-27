@@ -72,12 +72,13 @@ all three linker wrappers. Compile-time checks guard the USB defines; they do no
 replace the required linker flags:
 
 ```bash
-arduino-cli compile -b adafruit:nrf52:feather52840 --build-property "build.extra_flags=-DNRF52840_XXAA {build.flags.usb} -DCFG_TUD_HID=6 -DCFG_TUD_TASK_QUEUE_SZ=512 -DCFG_TUD_VENDOR_TX_BUFSIZE=256" --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=tud_vendor_control_xfer_cb -Wl,--wrap=tud_descriptor_string_cb -Wl,--wrap=usbd_control_xfer_cb" OpenPuck
+arduino-cli compile -b adafruit:nrf52:feather52840 --build-property "build.extra_flags=-DNRF52840_XXAA {build.flags.usb} -DCFG_TUD_HID=6 -DCFG_TUD_TASK_QUEUE_SZ=512 -DCFG_TUD_VENDOR_TX_BUFSIZE=256" --build-property "compiler.c.elf.extra_flags=-Wl,--wrap=tud_vendor_control_xfer_cb -Wl,--wrap=tud_descriptor_string_cb -Wl,--wrap=tud_descriptor_bos_cb -Wl,--wrap=usbd_control_xfer_cb" OpenPuck
 ```
 
 The wrappers route vendor control requests, preserve the full 178-byte Xbox
-security string, and validate actual EP0 OUT transfer lengths respectively.
-`make build` includes all three through `OPENPUCK_LINK_FLAGS`; do not drop any
+360 security string, drop the BOS descriptor in the Xbox Series X|S mode, and
+validate actual EP0 OUT transfer lengths respectively.
+`make build` includes them all through `OPENPUCK_LINK_FLAGS`; do not drop any
 when overriding that variable.
 
 ### Xbox 360 build and validation status
@@ -92,6 +93,7 @@ From the repository root, the non-hardware checks are:
 
 ```bash
 python3 tools/test-xinput.py --check-fixtures
+python3 tools/test-gip.py
 make check
 make build
 ```
