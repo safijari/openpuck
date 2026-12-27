@@ -92,9 +92,11 @@ void jc2_start_pairing(jc2_device_t *dev, bool clear_bonds, uint32_t now_ms);
 /*
  * OpenPuck delta (see NOTICE.md): console-wake control.
  *
- * jc2_request_wake(dev, true, now) arms the wake byte and restarts advertising
- * immediately so a sleeping console sees 0x81 on its next scan; (dev, false,
- * now) disarms it. jc2_halt(dev) is the end of an excursion: stop advertising,
+ * jc2_request_wake(dev, true, now) arms the wake byte and rebuilds the advert
+ * immediately so a sleeping console sees 0x81 on its next scan;
+ * (dev, false, now) disarms it, likewise rebuilding a live advert so the byte
+ * does not linger. Both are no-ops while a connection is up (no advert to
+ * rebuild). jc2_halt(dev) is the end of an excursion: stop advertising,
  * drop any link, and freeze the FSM (jc2_poll then only drains callbacks and
  * flushes a dirty bond) so the radio can be handed back to another 2.4 GHz
  * protocol. A halted device stays halted until jc2_init() resets it.

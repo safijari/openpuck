@@ -483,18 +483,25 @@ void jc2_request_wake(jc2_device_t *dev, bool on, uint32_t now_ms)
 	if (!dev)
 		return;
 	dev->wake_pending = on;
-	if (!on || !dev->started || dev->halted)
-		return;
 	/*
-	 * A live advertiser does not pick up new payload bytes, so restart it
-	 * with the wake byte already set -- the console must not see a
-	 * plain "hello" advert first. Caller keeps a single-side device for
-	 * wake excursions; primary_adv_side() then is the bonded side.
+	 * A live advertiser does not pick up new payload bytes, so rebuild it
+	 * with the (now, or no longer) armed wake byte: the console must not see
+	 * a plain "hello" advert first when arming, and a disarmed advert must
+	 * not keep shouting 0x81 -- a standing wake byte makes the console wake
+	 * the instant it sleeps again. No-op when not advertising (a connected
+	 * device has no advert to rebuild); the caller keeps a single-side
+	 * device for wake excursions, where primary_adv_side() is the bonded
+	 * side.
 	 */
+	if (!dev->started || dev->halted || !jc2_ll_is_advertising())
+		return;
 	bh = jc2_ll_lock_bottom_half();
-	dev->last_poll_ms = now_ms ? now_ms : 1u;
-	jc2_ll_stop_adv();
-	start_adv_for_side(dev, primary_adv_side(dev), dev->last_poll_ms);
+	if (jc2_ll_is_advertising()) {
+		dev->last_poll_ms = now_ms ? now_ms : 1u;
+		jc2_ll_stop_adv();
+		start_adv_for_side(dev, primary_adv_side(dev),
+				   dev->last_poll_ms);
+	}
 	jc2_ll_unlock_bottom_half(bh);
 }
 

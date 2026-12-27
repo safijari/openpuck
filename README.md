@@ -56,7 +56,12 @@ clear the lock screen, then hands the radio straight back — the controller goe
 few seconds it takes and re-acquires on its own. Register once from the web panel (Switch tab →
 **Console wake** → Register console; then open Controllers → Change Grip/Order on the console).
 The bond is shared with Joy-Con 2 mode, so registering in either arms both; a wake that gets no
-answer gives up after 15 s. The mechanism is [pair-raught](https://github.com/Inriconus/pair-raught)'s
+answer gives up after 15 s. **Joy-Con 2 mode (14) wakes the same way** — its BLE link is already
+primary, so a held QAM there just arms the wake byte in the mode's own reconnect advert and
+disarms on reconnect or give-up; no radio handover. In both modes: if host-sleep autopower-off
+turned the controller off while the console slept, press Steam once first — the powered-off
+controller turns back on and re-links (the autopower-off fires once per suspend, so the
+returning controller stays on). The mechanism is [pair-raught](https://github.com/Inriconus/pair-raught)'s
 wake macro, run on the same vendored [libjoycon2](https://github.com/bmmund/libjoycon2) stack
 as mode 14.
 

@@ -208,9 +208,12 @@ extern uint8_t g_swGyroLegacy;
 // persist g_swGyroLegacy to its flash file
 void swProSaveCfg();
 
-// Switch-mode BLE console wake (jc2_wake.cpp): in Switch Pro mode a held QAM borrows the radio for a short
-// libjoycon2 BLE excursion that wakes a sleeping Switch 2 (pair-raught's wake macro) and clears its lock
-// screen. Persisted in the Cfg tail; on by default. Console "JC2WAKE_EN <0|1>" / WebUSB field 104.
+// Switch-mode BLE console wake: a held QAM wakes a sleeping Switch 2
+// (pair-raught's wake macro). Switch Pro mode (jc2_wake.cpp) borrows the radio
+// for a short excursion on the registered Joy-Con 2 (R) identity; Joy-Con 2
+// mode (mode_joycon2_ble.cpp) just arms the wake byte in its own reconnect
+// advert -- its BLE link is already primary, no handover. Persisted in the Cfg
+// tail; on by default. Console "JC2WAKE_EN <0|1>" / WebUSB field 104.
 extern uint8_t g_swWakeEn;
 
 // RF poll cadence: 250 Hz (4000 us) -- matches the real Valve puck's rate. The controller does NOT stream

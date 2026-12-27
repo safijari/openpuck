@@ -23,5 +23,9 @@ jc2_input_t jc2InputFromSlot(uint8_t slot);
 void jc2TriggerPairing(bool clear_bonds);
 void jc2PulseGripLR(uint32_t duration_ms);
 
+// True while the QAM-hold wake byte is armed in this mode's own reconnect
+// advert (sleeping-console wake; see jc2_wake.h for the mechanism).
+bool jc2ModeWakeArmed();
+
 // Handle Joy-Con 2 serial console commands (JC2_STATUS, JC2_PAIR).
 bool jc2HandleConsoleCmd(const char *line);

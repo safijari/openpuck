@@ -201,7 +201,7 @@
 					</p>
 				{/if}
 
-				{#if current === 1 && status?.caps.wake && status?.mode === 4}
+				{#if current === 1 && status?.caps.wake && (status?.mode === 4 || status?.mode === 14)}
 					<div class="flex items-center gap-2 pt-1">
 						<div class="text-app-muted text-[11px] font-semibold tracking-wider uppercase">Console wake (Switch 2)</div>
 						<GateBadge ok={status?.caps.wake} requires="v24" />
@@ -223,25 +223,39 @@
 						checked={!!status?.wake.enabled}
 						onChange={(next) => device.setField(FIELD.wakeEn, next ? 1 : 0)}
 					/>
-					<div class="flex flex-wrap gap-2">
-						<button type="button" class="btn preset-tonal-surface btn-sm" disabled={wakeBusy} onclick={askRegisterWake}>
-							Register console…
-						</button>
-						<button
-							type="button"
-							class="btn preset-tonal-surface btn-sm"
-							disabled={!status?.wake.registered || wakeBusy}
-							onclick={() => device.setField(FIELD.wakeCtl, 2)}
-						>
-							Wake now
-						</button>
-					</div>
-					<p class="text-app-muted text-xs">
-						Hold QAM (the 3-dot button) for half a second to wake a sleeping Switch 2 and clear its lock screen. The
-						puck borrows the radio for a few seconds, so the controller goes silent meanwhile and re-acquires on its own
-						after. Register once first: Change Grip/Order on the console, then Register here. The bond is shared with
-						Joy-Con 2 mode -- registering in either arms both.
-					</p>
+					{#if status?.mode === 4}
+						<div class="flex flex-wrap gap-2">
+							<button
+								type="button"
+								class="btn preset-tonal-surface btn-sm"
+								disabled={wakeBusy}
+								onclick={askRegisterWake}
+							>
+								Register console…
+							</button>
+							<button
+								type="button"
+								class="btn preset-tonal-surface btn-sm"
+								disabled={!status?.wake.registered || wakeBusy}
+								onclick={() => device.setField(FIELD.wakeCtl, 2)}
+							>
+								Wake now
+							</button>
+						</div>
+						<p class="text-app-muted text-xs">
+							Hold QAM (the 3-dot button) for half a second to wake a sleeping Switch 2 and clear its lock screen. The
+							puck borrows the radio for a few seconds, so the controller goes silent meanwhile and re-acquires on its
+							own after. Register once first: Change Grip/Order on the console, then Register here. The bond is shared
+							with Joy-Con 2 mode -- registering in either arms both.
+						</p>
+					{:else}
+						<p class="text-app-muted text-xs">
+							Hold QAM (the 3-dot button) for half a second to wake a sleeping Switch 2: the puck arms the wake byte on
+							its own reconnect advert and the console reconnects as usual -- no radio handover, the BLE link is already
+							primary. If the controller was auto-powered-off while the console slept, press Steam once to bring it back
+							and let it re-link first. Registration is the Re-Pair BLE button above (same shared bond).
+						</p>
+					{/if}
 				{/if}
 			</div>
 		</div>

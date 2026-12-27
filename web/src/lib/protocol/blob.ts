@@ -61,8 +61,9 @@ export const RESET_NAMES = [
 /** watchdog / lockup / hardfault -- a real crash worth reporting (issue #72). */
 export const RESET_FAULT_CODES = new Set([3, 4, 5]);
 
-/** BLE console-wake excursion states, indexed by Jc2WakeState in jc2_wake.h. */
-export const WAKE_STATE_NAMES = ['idle', 'advertising', 'unlocking', 'registering', 'teardown'] as const;
+/** BLE console-wake states, indexed by blob p[198] (Jc2WakeState in jc2_wake.h;
+ *  'armed' is Joy-Con 2 mode's wake-byte-armed flag, not an excursion state). */
+export const WAKE_STATE_NAMES = ['idle', 'advertising', 'unlocking', 'registering', 'teardown', 'armed'] as const;
 
 /** Firmware defaults for the D-pad chords: PS3, DS4 game, PS5 game, Switch HORIPAD. */
 export const CHORD_DPAD_DEF = [9, 8, 7, 2];

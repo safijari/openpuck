@@ -549,6 +549,54 @@ static void test_wake_unlock_timing(void)
 	assert(jc2WakeUnlockButtons(JC2_WAKE_UNLOCK_DONE_MS - 1u) == 0u);
 }
 
+static void test_wakebyte_arm_disarm(void)
+{
+	// jc2_request_wake() vendor semantics on the loopback LL: arming rebuilds
+	// the live advert with 0x81, disarming rebuilds it back to 0x00 (a
+	// standing wake byte would wake the console the moment it sleeps again),
+	// and with no advert on air both are flag-only. Joy-Con 2 mode's QAM-hold
+	// wake rides exactly this path on its own live device.
+	struct MockBondStore store = {};
+	jc2_device_t dev;
+	jc2_config_t cfg;
+	jc2_config_default(&cfg);
+	cfg.cbs.load_bond = mock_load_bond;
+	cfg.cbs.save_bond = mock_save_bond;
+	cfg.user_ctx = &store;
+	jc2_init(&dev, &cfg);
+	jc2_start(&dev, 100u);
+
+	uint8_t side = 0xFFu, mac[6], adv[31], srsp[31];
+	uint8_t alen = 0, slen = 0;
+	assert(jc2_lb_get_adv(&side, mac, adv, &alen, srsp, &slen));
+	assert(adv[16] == 0x00u);
+
+	jc2_request_wake(&dev, true, 200u);
+	assert(dev.wake_pending);
+	assert(jc2_lb_get_adv(&side, mac, adv, &alen, srsp, &slen));
+	assert(adv[16] == 0x81u);
+
+	jc2_request_wake(&dev, false, 300u);
+	assert(!dev.wake_pending);
+	assert(jc2_lb_get_adv(&side, mac, adv, &alen, srsp, &slen));
+	assert(adv[16] == 0x00u);
+
+	// Not advertising: flag-only, no advert resurrection.
+	jc2_ll_stop_adv();
+	jc2_request_wake(&dev, true, 400u);
+	assert(dev.wake_pending);
+	assert(!jc2_lb_get_adv(NULL, NULL, NULL, NULL, NULL, NULL));
+
+	// The advert FSM's next restart carries the armed byte.
+	jc2_poll(&dev, 500u);
+	assert(jc2_lb_get_adv(&side, mac, adv, &alen, srsp, &slen));
+	assert(adv[16] == 0x81u);
+
+	jc2_request_wake(&dev, false, 600u);
+	jc2_ll_stop_adv();
+	jc2WakeTestReset();
+}
+
 int main(void)
 {
 	test_mode_constants();
@@ -560,6 +608,7 @@ int main(void)
 	test_wake_adv_payload_and_giveup();
 	test_wake_refusals_and_register();
 	test_wake_unlock_timing();
-	printf("PASS: OpenPuck Joy-Con 2 host tests (9/9 suites)\n");
+	test_wakebyte_arm_disarm();
+	printf("PASS: OpenPuck Joy-Con 2 host tests (10/10 suites)\n");
 	return 0;
 }

@@ -44,6 +44,7 @@ primitives, not OpenPuck-specific:
    `jc2_request_wake()`, and `jc2_halt()`: arm the wake byte in every
    (re)started advert, and freeze the advert/reconnect FSM after an excursion
    so `jc2_poll()` only drains LL events and flushes a dirty bond instead of
-   advertising forever and holding the radio.
+   advertising forever and holding the radio. `jc2_request_wake(..., false)`
+   rebuilds a live advert too, so a disarmed wake byte does not linger.
 
 Everything else is upstream v0.1.0 unmodified.

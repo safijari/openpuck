@@ -350,11 +350,14 @@ static void webusbSendBlob()
 	// v22: append-only RF recovery transport capability. p[181] remains the
 	// upstream Steam Machine toggle; older RF builds used that byte for 0x52.
 	p[196] = 0x52;
-	// v24: Switch BLE console wake. All three are plain RAM reads (the
-	// registered flag is a cache jc2WakePoll refreshes in loop context) --
-	// this runs on the usbd task, whose stack is the hang suspect above.
+	// v24: Switch BLE console wake. All are plain RAM reads (the registered
+	// flag is a cache jc2WakePoll refreshes in loop context; mode 14's armed
+	// flag is its own device field) -- this runs on the usbd task, whose
+	// stack is the hang suspect above.
 	p[197] = jc2WakeRegistered() ? 1 : 0;
-	p[198] = (uint8_t)jc2WakeState();
+	p[198] = (uint8_t)(g_usbMode == MODE_SW_JC2 && jc2ModeWakeArmed() ?
+				   JC2_WAKE_ARMED :
+				   jc2WakeState());
 	p[199] = g_swWakeEn ? 1 : 0;
 	// CRITICAL: usb_web.write() SPINS (`while (remain && _connected) yield();`) until the IN FIFO drains or the
 	// panel disconnects. If the panel holds the WebUSB interface open but stops reading its IN endpoint -- a

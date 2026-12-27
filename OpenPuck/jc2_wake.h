@@ -52,6 +52,10 @@ typedef enum {
 	JC2_WAKE_REGISTER = 3, // pairing advert for Change Grip/Order
 	JC2_WAKE_TEARDOWN =
 		4, // link dropped; bond flush; radio about to return
+	// Not an excursion state: Joy-Con 2 mode has no excursion -- its BLE link
+	// is already primary -- so a QAM-hold there just arms the wake byte in
+	// its own reconnect advert. The blob reports this while armed.
+	JC2_WAKE_ARMED = 5,
 } Jc2WakeState;
 
 // Tick the FSM. Call from the mode's pollRadioCoex() every loop(); owns the
