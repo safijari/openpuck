@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ChevronsLeftIcon from '@lucide/svelte/icons/chevrons-left';
 	import ChevronsRightIcon from '@lucide/svelte/icons/chevrons-right';
-	import { DONGLE_SECTIONS, SECTIONS, ui, type SectionId } from '$lib/state/ui.svelte';
+	import { sectionsFor, ui, type SectionId } from '$lib/state/ui.svelte';
 	import { device } from '$lib/state/device.svelte';
 	import ConfirmDialog, { type ConfirmSpec } from '$lib/components/ConfirmDialog.svelte';
 
@@ -36,7 +36,7 @@
 		{ui.railCollapsed ? 'w-14' : 'w-14 xl:w-44'}"
 	aria-label="Sections"
 >
-	{#each SECTIONS.filter((s) => !device.isDongle || DONGLE_SECTIONS.includes(s.id)) as s (s.id)}
+	{#each sectionsFor(device) as s (s.id)}
 		{@const dimmed = !device.connected && s.id !== 'sniffer'}
 		<!-- Flashing a dongle is a primary use, so its Firmware section is not
 		     beta-gated the way a puck's is. -->

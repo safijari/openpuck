@@ -64,6 +64,12 @@
 		pair.loadCloneRecs();
 	}
 	ui.listenToHash();
+
+	// The Firmware section is not offered over Bluetooth; leave it if the
+	// panel moves onto Bluetooth while it is showing.
+	$effect(() => {
+		if (device.hideUsbOnly && ui.section === 'firmware') ui.go('overview');
+	});
 </script>
 
 <div class="bg-app-bg text-app-strong flex h-screen flex-col overflow-hidden">

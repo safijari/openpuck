@@ -1,7 +1,7 @@
 <script lang="ts">
 	import PlusIcon from '@lucide/svelte/icons/plus';
 	import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
-	import { pair, type PairCtrl, type PairPlan, type PairPuck } from '$lib/state/pair.svelte';
+	import { PANEL_PUCK, pair, type PairCtrl, type PairPlan, type PairPuck } from '$lib/state/pair.svelte';
 	import { recKeyHex, recName } from '$lib/protocol/hid';
 	import { hexEnc } from '$lib/protocol/backup';
 	import { device } from '$lib/state/device.svelte';
@@ -11,6 +11,15 @@
 
 	const m = $derived(pair.model);
 	const selPk = $derived(pair.formPuck ? pair.puckById(+pair.formPuck) : undefined);
+	const viaPanel = $derived(pair.formPuck === PANEL_PUCK && pair.panelPuckOffered);
+	// With no WebHID puck to choose, the panel-connected one is the only target.
+	$effect(() => {
+		if (!pair.formPuck && !m.pucks.length && pair.panelPuckOffered) pair.formPuck = PANEL_PUCK;
+	});
+	// The panel-link puck has no WebHID rows to read its slots from.
+	$effect(() => {
+		if (viaPanel) void pair.refreshPanelSlots();
+	});
 	const selC = $derived(pair.formCtrl ? pair.ctrlById(+pair.formCtrl) : undefined);
 	let confirming = $state<ConfirmSpec | null>(null);
 	/** An open inline rename editor, keyed by puck/ctrl id + slot. */
@@ -23,8 +32,8 @@
 	// ---- confirm dialogs (the old panel used window.confirm; a dialog keeps the
 	// browser responsive -- these writes ride the same USB/HID bus as the poll) ----
 
-	function askPair() {
-		const r = pair.planPair();
+	async function askPair() {
+		const r = await pair.planPair();
 		if ('error' in r) {
 			pair.statusText = r.error;
 			return;
@@ -38,6 +47,9 @@
 				`Pairing key: ${hexOf(p.key)} (random)`,
 				'The puck stores the pairing, the controller stores it back, then the controller reboots into wireless.' +
 					(p.wireless ? '' : ' Keep the controller plugged in until it finishes.'),
+				...(p.viaPanel
+					? ['The puck reboots to save the pairing, so this panel drops for a few seconds and reconnects on its own.']
+					: []),
 			],
 			confirmLabel: 'Pair',
 			onConfirm: () => void pair.doPair(p),
@@ -424,8 +436,11 @@
 			<label class="block text-xs">
 				<span class="text-app-muted">Puck</span>
 				<select class="select mt-1 w-full text-sm" bind:value={pair.formPuck}>
-					{#if !m.pucks.length}
+					{#if !m.pucks.length && !pair.panelPuckOffered}
 						<option value="" disabled>— add a puck first —</option>
+					{/if}
+					{#if pair.panelPuckOffered}
+						<option value={PANEL_PUCK}>{pair.panelPuckLabel}</option>
 					{/if}
 					{#each m.pucks as pk (pk.id)}
 						<option value={pk.id}>{pair.puckLabel(pk)}</option>
@@ -436,11 +451,19 @@
 				<span class="text-app-muted">Puck slot</span>
 				<select class="select mt-1 w-full text-sm" bind:value={pair.formPuckSlot}>
 					<option value="auto">
-						First free slot{selPk ? ` — ${selPk.ifaces.filter((f) => !f.rec).length} free` : ''}
+						First free slot{selPk
+							? ` — ${selPk.ifaces.filter((f) => !f.rec).length} free`
+							: viaPanel && pair.panelSlots
+								? ` — ${pair.panelSlots.filter((r) => !r).length} free`
+								: ''}
 					</option>
 					{#if selPk}
 						{#each selPk.ifaces as f, i (i)}
 							<option value={i}>Slot {i}{f.rec ? ` (used: ${recName(f.rec) || 'unnamed'})` : ' (free)'}</option>
+						{/each}
+					{:else if viaPanel && pair.panelSlots}
+						{#each pair.panelSlots as rec, i (i)}
+							<option value={i}>Slot {i}{rec ? ` (used: ${recName(rec) || 'unnamed'})` : ' (free)'}</option>
 						{/each}
 					{/if}
 				</select>
@@ -476,13 +499,19 @@
 			<button
 				type="button"
 				class="btn preset-filled-primary-500 btn-sm"
-				disabled={pair.busy || !+pair.formPuck || !+pair.formCtrl}
+				disabled={pair.busy || !(viaPanel || +pair.formPuck) || !+pair.formCtrl}
 				onclick={askPair}
 			>
 				Pair
 			</button>
 			<span class="text-app-muted text-xs" class:opacity-0={!pair.statusText}>{pair.statusText || '—'}</span>
 		</div>
+		{#if viaPanel}
+			<p class="text-app-muted mt-3 text-xs">
+				This puck is reached over Bluetooth, so the pairing is written to it through the panel link. The controller
+				still needs a cable to this computer: plug it in and add it under Controllers.
+			</p>
+		{/if}
 		<p class="text-app-muted mt-3 text-xs">
 			New pairings get a random key and are named after each device's serial; the Rename buttons re-name them
 			afterwards. Unpairing clears <strong>one side only</strong>. After pairing to a <em>second</em> puck, power-cycle

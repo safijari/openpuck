@@ -174,6 +174,15 @@ class DeviceState {
 		return this.connected && this.carrier === 'ble';
 	}
 
+	/**
+	 * Hide what only works over a cable. Unlike overBle this holds while a
+	 * Bluetooth link is down and reconnecting, so those controls don't flash
+	 * back in on every mode-switch reboot.
+	 */
+	get hideUsbOnly() {
+		return this.carrier === 'ble';
+	}
+
 	get caps() {
 		return this.status?.caps ?? null;
 	}
@@ -515,13 +524,31 @@ class DeviceState {
 	 * 0x02 field sliders. Throws when the device goes away mid-write.
 	 */
 	async cloneBonds(freeSlots: number[], recs: number[][]) {
+		for (let i = 0; i < recs.length; i++) await this.writeBondSlot(freeSlots[i], recs[i]);
+		await this.commitBonds();
+	}
+
+	/**
+	 * Put one bond record into a slot (null empties it). It takes effect in RAM
+	 * at once but is only persisted by commitBonds(), so a pairing that fails
+	 * half way can still be put back.
+	 */
+	async writeBondSlot(slot: number, rec: number[] | null) {
 		this.busy.backup = true;
 		await this.waitIdle();
 		try {
-			for (let i = 0; i < recs.length; i++) {
-				await this.transport.send([BK_OP.writeBond, freeSlots[i], 1, ...recs[i]]);
-				await this.transport.readBlob();
-			}
+			await this.transport.send([BK_OP.writeBond, slot, rec ? 1 : 0, ...(rec ?? new Array<number>(24).fill(0))]);
+			await this.transport.readBlob();
+		} finally {
+			this.busy.backup = false;
+		}
+	}
+
+	/** Persist the bond slots and reboot the puck; the link drops and comes back. */
+	async commitBonds() {
+		this.busy.backup = true;
+		await this.waitIdle();
+		try {
 			// 0xFF keeps the current mode; the reboot regenerates session addresses from the new bonds.
 			await this.transport.send([BK_OP.commitReboot, MODE_UNCHANGED]);
 		} finally {

@@ -102,11 +102,13 @@
 					value={status ? (status.build.dirty ? 'dirty' : 'clean') : null}
 					tone={status ? (status.build.dirty ? 'warn' : 'up') : 'none'}
 				/>
-				<Stat
-					label="Panel update"
-					value={status ? (status.caps.panelUpdate ? 'supported' : 'manual UF2 only') : null}
-					tone={status && !status.caps.panelUpdate ? 'warn' : 'none'}
-				/>
+				{#if !device.hideUsbOnly}
+					<Stat
+						label="Panel update"
+						value={status ? (status.caps.panelUpdate ? 'supported' : 'manual UF2 only') : null}
+						tone={status && !status.caps.panelUpdate ? 'warn' : 'none'}
+					/>
+				{/if}
 			</div>
 		</Panel>
 	{/if}

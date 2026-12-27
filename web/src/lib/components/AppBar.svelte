@@ -17,7 +17,7 @@
 	import { Menu, Portal } from '@skeletonlabs/skeleton-svelte';
 	import type { Component } from 'svelte';
 	import { bleSupported, device, usbSupported } from '$lib/state/device.svelte';
-	import { DONGLE_SECTIONS, SECTIONS, ui } from '$lib/state/ui.svelte';
+	import { sectionsFor, ui } from '$lib/state/ui.svelte';
 	import { panels, type PanelId } from '$lib/state/panels.svelte';
 	import { theme } from '$lib/state/theme.svelte';
 	import { DEBUG_CDC_FIELD, FACTORY_ERASE_CMD, OP, WIPE_BOARD_CMD } from '$lib/protocol/fields';
@@ -154,7 +154,7 @@
 	// not one-shot actions, and the checkmark list reads better than three pills.
 	const shownActions = $derived(
 		DEVICE_ACTIONS.filter(
-			(a) => (!a.debugOnly || ui.debug) && !(a.puckOnly && device.isDongle) && !(a.usbOnly && device.overBle),
+			(a) => (!a.debugOnly || ui.debug) && !(a.puckOnly && device.isDongle) && !(a.usbOnly && device.hideUsbOnly),
 		),
 	);
 </script>
@@ -172,7 +172,7 @@
 		<Portal>
 			<Menu.Positioner class="z-50">
 				<Menu.Content class="bg-app-card border-app-line rounded-container min-w-44 border p-1 shadow-xl">
-					{#each SECTIONS.filter((x) => !device.isDongle || DONGLE_SECTIONS.includes(x.id)) as x (x.id)}
+					{#each sectionsFor(device) as x (x.id)}
 						{@const Icon = x.icon}
 						<Menu.Item
 							value={x.id}
@@ -260,13 +260,16 @@
 		{/if}
 	</button>
 
-	<button
-		type="button"
-		onclick={() => (ui.beta = !ui.beta)}
-		class="btn text-sm {ui.beta ? 'preset-filled-warning-500' : 'preset-tonal-warning'}"
-	>
-		Beta {ui.beta ? 'on' : ''}
-	</button>
+	<!-- Beta only unlocks firmware flashing, which needs a cable. -->
+	{#if !device.hideUsbOnly}
+		<button
+			type="button"
+			onclick={() => (ui.beta = !ui.beta)}
+			class="btn text-sm {ui.beta ? 'preset-filled-warning-500' : 'preset-tonal-warning'}"
+		>
+			Beta {ui.beta ? 'on' : ''}
+		</button>
+	{/if}
 
 	<!-- The hand-written panel is kept at docs/legacy.html for reference; a link
 	     here (and one back from that page) is the only path between them. -->
