@@ -67,6 +67,10 @@ export default defineConfig({
 			input: { index: resolve(import.meta.dirname, 'index.html') },
 		},
 	},
+	// A fixed port, and a refusal to start on any other: Vite's default is to
+	// slide to the next free one, which leaves a stale tab on the old port
+	// looking like a panel that ignores edits.
+	server: { port: 9034, strictPort: true },
 	// Relative asset URLs so the same build works at /openpuck/ on Pages and at
 	// the server root when previewing locally.
 	base: './',

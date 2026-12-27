@@ -10,6 +10,7 @@
 #include "mode_joycon2_ble.h"
 #include "jc2_wake.h"
 #include "usb_mount.h" // modeSwitchReboot()
+#include "ble_console.h"
 #include <Adafruit_TinyUSB.h>
 #include <Arduino.h>
 #include <stdlib.h>
@@ -133,6 +134,12 @@ void serialConsolePoll()
 				// re-dump the flight recorder trail captured before the last watchdog hang (also printed
 				// automatically at boot, but CDC may not be attached yet then -- this reprints on demand).
 				faultDiagDumpFlight();
+			} else if (!strncmp(line, "BLECON", 6)) {
+				// "BLECON 0|1" persists the BLE config console
+				// enable; bare "BLECON" just reports.
+				if (line[6] == ' ')
+					bleConsoleSetEnable(line[7] == '1');
+				bleConsolePrintStatus();
 			} else if (!strcmp(line, "VIT")) {
 				// toggle the live per-second CDC vitals line (loop rate / usbd stack / heap / relay trend)
 				g_vitals = !g_vitals;

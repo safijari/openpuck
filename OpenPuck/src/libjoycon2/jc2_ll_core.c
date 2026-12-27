@@ -36,6 +36,15 @@
 static jc2_evt_log_t s_evt_log[JC2_EVT_LOG_DEPTH];
 static volatile uint8_t s_evt_count = 0u;
 static uint8_t s_conn_gen_seq = 0u;
+static const jc2_ll_profile_t *volatile s_profile = NULL;
+
+void jc2_ll_set_profile(const jc2_ll_profile_t *profile)
+{
+	uint32_t key = jc2_port_bh_lock();
+
+	s_profile = profile;
+	jc2_port_bh_unlock(key);
+}
 
 void jc2_ll_log_evt(uint8_t evt_id, uint8_t side, uint16_t hdl)
 {
@@ -177,17 +186,23 @@ static bool enqueue_tx_pdu(jc2_ll_conn_t *c, uint8_t llid, const uint8_t *data,
 	return true;
 }
 
-bool jc2_ll_enqueue_l2cap_att(jc2_ll_conn_t *c, const uint8_t *att,
-			      uint16_t len, bool is_input_hvn)
+bool jc2_ll_enqueue_l2cap(jc2_ll_conn_t *c, uint16_t cid, const uint8_t *data,
+			  uint16_t len, bool is_input_hvn)
 {
 	uint8_t pdu[251];
 
-	if (!c || !att || len + 4u > 251u)
+	if (!c || !data || len + 4u > 251u)
 		return false;
 	jc2_write_u16_le(&pdu[0], len);
-	jc2_write_u16_le(&pdu[2], 0x0004u);
-	memcpy(&pdu[4], att, len);
+	jc2_write_u16_le(&pdu[2], cid);
+	memcpy(&pdu[4], data, len);
 	return enqueue_tx_pdu(c, 0x02u, pdu, (uint8_t)(len + 4u), is_input_hvn);
+}
+
+bool jc2_ll_enqueue_l2cap_att(jc2_ll_conn_t *c, const uint8_t *att,
+			      uint16_t len, bool is_input_hvn)
+{
+	return jc2_ll_enqueue_l2cap(c, 0x0004u, att, len, is_input_hvn);
 }
 
 bool jc2_ll_enqueue_att_ntf(jc2_ll_conn_t *c, uint16_t handle,
@@ -624,7 +639,16 @@ static void handle_ll_ctrl(jc2_ll_conn_t *c, const uint8_t *pay, uint8_t len,
 						     0x00,
 						     0x00,
 						     0x00 };
+		const jc2_ll_profile_t *prof = s_profile;
 
+		if (prof && prof->ll_features) {
+			uint8_t rsp[9];
+
+			rsp[0] = LL_CTRL_FEATURE_RSP;
+			memcpy(&rsp[1], prof->ll_features, 8);
+			(void)enqueue_tx_pdu(c, 0x03u, rsp, sizeof(rsp), false);
+			return;
+		}
 		(void)enqueue_tx_pdu(c, 0x03u, feat_rsp, sizeof(feat_rsp),
 				     false);
 		return;
@@ -678,6 +702,20 @@ static void handle_ll_ctrl(jc2_ll_conn_t *c, const uint8_t *pay, uint8_t len,
 	}
 }
 
+static void deliver_l2cap(jc2_ll_conn_t *c, uint16_t cid, const uint8_t *data,
+			  uint16_t len, jc2_link_diag_t *diag,
+			  const jc2_ll_callbacks_t *cbs)
+{
+	const jc2_ll_profile_t *prof = s_profile;
+
+	if (prof && prof->l2cap_rx) {
+		prof->l2cap_rx(c->side, cid, data, len, prof->user_ctx);
+		return;
+	}
+	if (cid == 0x0004u)
+		jc2_att_handle_pdu(c, data, len, diag, cbs);
+}
+
 void jc2_ll_process_rx_pdu(jc2_ll_conn_t *c, uint8_t hdr,
 			   const uint8_t *payload, uint8_t len,
 			   jc2_link_diag_t *diag, const jc2_ll_callbacks_t *cbs)
@@ -707,9 +745,7 @@ void jc2_ll_process_rx_pdu(jc2_ll_conn_t *c, uint8_t hdr,
 		}
 		if (frag >= l2len) {
 			c->l2cap_rx_expected = 0u;
-			if (cid == 0x0004u)
-				jc2_att_handle_pdu(c, &payload[4], l2len, diag,
-						   cbs);
+			deliver_l2cap(c, cid, &payload[4], l2len, diag, cbs);
 		} else {
 			memcpy(c->l2cap_rx_buf, &payload[4], frag);
 			c->l2cap_rx_len = frag;
@@ -730,9 +766,8 @@ void jc2_ll_process_rx_pdu(jc2_ll_conn_t *c, uint8_t hdr,
 			uint16_t cid = c->l2cap_rx_cid;
 
 			c->l2cap_rx_expected = 0u;
-			if (cid == 0x0004u)
-				jc2_att_handle_pdu(c, c->l2cap_rx_buf, full_len,
-						   diag, cbs);
+			deliver_l2cap(c, cid, c->l2cap_rx_buf, full_len, diag,
+				      cbs);
 		}
 	}
 }

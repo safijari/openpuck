@@ -10,6 +10,7 @@
 #include <InternalFileSystem.h>
 #include <Arduino.h>
 #include <nrf.h>
+#include "ble_console.h"
 using namespace Adafruit_LittleFS_Namespace;
 #define WAKE_LOG(...) Serial.printf(__VA_ARGS__)
 #else
@@ -167,6 +168,11 @@ bool jc2WakeRadioOwned()
 static void device_begin(uint32_t now_ms, bool pairing)
 {
 	jc2_config_t cfg;
+#if !defined(OPK_HOST_TEST)
+	// The Link Layer serves one host profile at a time: the config console
+	// has to be off it before the Joy-Con 2 one is installed.
+	bleConsoleYield();
+#endif
 	wake_config(&cfg);
 	jc2_init(&s_dev, &cfg);
 	s_dev_inited = true;

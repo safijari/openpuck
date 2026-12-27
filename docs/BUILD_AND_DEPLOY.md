@@ -92,6 +92,8 @@ From the repository root, the non-hardware checks are:
 
 ```bash
 python3 tools/test-xinput.py --check-fixtures
+python3 tools/test-joycon2.py
+python3 tools/test-ble-console.py
 make check
 make build
 ```

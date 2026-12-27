@@ -74,7 +74,15 @@ export interface PairPlan {
 	cname: string;
 	pname: string;
 	wireless: boolean;
+	/**
+	 * The puck side is written over the panel's own link (WebUSB or Bluetooth)
+	 * instead of WebHID; `pk` is then a stand-in with no interfaces.
+	 */
+	viaPanel?: boolean;
 }
+
+/** Pair-form value for the puck the panel is connected to. */
+export const PANEL_PUCK = 'panel';
 
 export interface ClonePlan {
 	todo: number[][];
@@ -129,6 +137,32 @@ class PairState {
 
 	ctrlById(id: number): PairCtrl | undefined {
 		return this.ctrls.find((x) => x.id === id);
+	}
+
+	/**
+	 * Whether the pair form should offer the panel-connected puck as a target.
+	 * Only over Bluetooth: that puck is plugged in elsewhere, so WebHID cannot
+	 * see it and the panel link is the only way to write its side. On a cable
+	 * the WebHID path is the better one, and it also works on firmware too old
+	 * for the bond-import command this relies on.
+	 */
+	get panelPuckOffered(): boolean {
+		return device.overBle;
+	}
+
+	get panelPuckLabel(): string {
+		return `${device.serial || 'connected puck'} · over Bluetooth`;
+	}
+
+	/** The panel-connected puck's bond slots, for the slot picker; null until read. */
+	panelSlots = $state<(number[] | null)[] | null>(null);
+
+	async refreshPanelSlots() {
+		try {
+			this.panelSlots = await device.fetchBondSlots();
+		} catch {
+			this.panelSlots = null;
+		}
 	}
 
 	puckLabel(pk: PairPuck | undefined): string {
@@ -804,11 +838,24 @@ class PairState {
 	 * names). The UI confirms the plan, then calls doPair() -- the key it shows
 	 * in the dialog is the one that gets written.
 	 */
-	planPair(): { error: string } | { plan: PairPlan } {
-		const pk = this.puckById(+this.formPuck);
-		if (!pk) return { error: 'add a puck first' };
-		let slot = this.formPuckSlot === 'auto' ? pk.ifaces.findIndex((f) => !f.rec) : +this.formPuckSlot;
-		if (slot < 0) {
+	async planPair(): Promise<{ error: string } | { plan: PairPlan }> {
+		const viaPanel = this.formPuck === PANEL_PUCK;
+		let pk: PairPuck | undefined;
+		let used: boolean[];
+		if (viaPanel) {
+			if (!this.panelPuckOffered) return { error: 'the puck is no longer connected' };
+			await this.refreshPanelSlots();
+			if (!this.panelSlots) return { error: "this puck's firmware is too old to take a pairing over the panel link" };
+			used = this.panelSlots.map((r) => !!r);
+			// Only the advertised name is known here; it stands in for the serial.
+			pk = { id: 0, serial: device.serial || '', kind: '', ifaces: [], linked: [] };
+		} else {
+			pk = this.puckById(+this.formPuck);
+			if (!pk) return { error: 'add a puck first' };
+			used = pk.ifaces.map((f) => !!f.rec);
+		}
+		let slot = this.formPuckSlot === 'auto' ? used.findIndex((u) => !u) : +this.formPuckSlot;
+		if (slot < 0 || slot >= used.length) {
 			return {
 				error:
 					this.formPuckSlot === 'auto'
@@ -838,6 +885,7 @@ class PairState {
 				cname: c.serial || '',
 				pname: pk.serial || '',
 				wireless: !!c.via,
+				viaPanel,
 			},
 		};
 	}
@@ -847,13 +895,24 @@ class PairState {
 		const { pk, slot, c, cslot, key, cname, pname } = plan;
 		this.busy = true;
 		this.say('pairing…');
+		// Panel-link pairing only: the slot's previous record until the puck
+		// has persisted the new one, so a failure can put it back.
+		let undo: { rec: number[] | null } | null = null;
 		try {
 			// 1) puck side: 0xA2 writes the slot's record (Steam's own pairing
-			//    write), verified by reading it back.
+			//    write), verified by reading it back. Over the panel link the
+			//    same record goes in through the bond-import command instead.
 			const rec = [...key, ...ser16(cname)];
-			await this.feSet(pk.ifaces[slot].dev, 2, PAIR_OP.writeSlot, rec);
-			await sleep(80);
-			const back = await this.readSlotRec(pk.ifaces[slot].dev);
+			let back: number[] | null | undefined;
+			if (plan.viaPanel) {
+				undo = { rec: this.panelSlots?.[slot] ?? null };
+				await device.writeBondSlot(slot, rec);
+				back = (await device.fetchBondSlots())?.[slot];
+			} else {
+				await this.feSet(pk.ifaces[slot].dev, 2, PAIR_OP.writeSlot, rec);
+				await sleep(80);
+				back = await this.readSlotRec(pk.ifaces[slot].dev);
+			}
 			const ok = back && rec.every((x, i) => x === back[i]);
 			logs.info(
 				`pair: ${this.puckLabel(pk)} slot ${slot} <- controller ${cname || c.serial || '?'} key ${hexOf(key)}${
@@ -867,6 +926,13 @@ class PairState {
 			await sleep(80);
 			await this.feSet(c.dev!, 1, PAIR_OP.commitBond, nm);
 			await sleep(150);
+			if (plan.viaPanel) {
+				// The puck keeps the record in RAM until told to persist it, and
+				// reboots to do so; the panel link drops and reconnects.
+				await device.commitBonds();
+				undo = null;
+				logs.info('pair: puck is saving the pairing and rebooting — the panel reconnects on its own');
+			}
 			// 3) reboot into wireless so it picks up the new bond -- same tail as scpair/pairtui.
 			await this.feSet(c.dev!, 1, PAIR_OP.reboot, WIRELESS_REBOOT_MAGIC);
 			c.freshReboot = Date.now();
@@ -882,6 +948,12 @@ class PairState {
 		} catch (e) {
 			logs.error(`pair FAILED — ${(e as Error)?.message ?? e}`);
 			this.say(`failed — ${(e as Error)?.message ?? e}`);
+			if (undo) {
+				await device
+					.writeBondSlot(slot, undo.rec)
+					.then(() => logs.info(`pair: puck slot ${slot} put back as it was`))
+					.catch(() => logs.warn(`pair: could not restore puck slot ${slot}; replug the puck to discard the change`));
+			}
 			if (PairState.dead(e)) {
 				if (c.via) {
 					const pk2 = this.puckById(c.via.puckId);

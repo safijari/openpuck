@@ -1959,7 +1959,13 @@ static bool rfChannelRetuneNoControllers(uint8_t channel, unsigned long now)
 	(void)rfChannelRecoverySetTarget(0u);
 	rfChannelEvidenceSyncResidence();
 	rfChannelHistorySyncResidence();
-	rfConfig(channel);
+	// Also reached from the panel's command path, outside loop()'s radio
+	// bracket. Skipping is harmless: every radio operation re-runs
+	// rfConfig() on the channel it needs.
+	if (rfRadioEnter()) {
+		rfConfig(channel);
+		rfRadioLeave();
+	}
 	return true;
 }
 

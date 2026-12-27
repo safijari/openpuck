@@ -12,24 +12,39 @@
 	const status = $derived(device.status);
 	let confirming = $state<ConfirmSpec | null>(null);
 
-	// These drop WebUSB entirely, so switching to one cuts the panel off with no
-	// way back but a back4+A chord. That is worth a confirmation the other modes
-	// don't get.
+	// These drop WebUSB entirely, so switching to one cuts a USB panel off with
+	// no way back but a back4+A chord. That is worth a confirmation the other
+	// modes don't get. Over Bluetooth the panel does not depend on WebUSB and
+	// simply reconnects after the reboot.
 	const CLEAN_MODES = new Set([7, 8, 9, 13]);
+	// Joy-Con 2 mode uses both of the puck's Bluetooth links itself, so there
+	// the Bluetooth panel is the one that is cut off.
+	const JC2_MODE = 14;
 	function switchMode(id: number) {
-		if (!CLEAN_MODES.has(id)) {
-			void device.sendRaw([OP.setMode, id]);
-			return;
+		const go = () => void device.sendRaw([OP.setMode, id]);
+		if (device.overBle && id === JC2_MODE) {
+			confirming = {
+				title: `Switch to ${MODE_NAMES[id]}?`,
+				body: [
+					"Joy-Con 2 mode needs the puck's Bluetooth radio for the Switch, so Bluetooth access pauses while it is active: THIS PANEL WILL DISCONNECT and cannot reconnect over Bluetooth.",
+					'To get back, plug the puck into this computer (the panel still works over USB in this mode), or chord on the controller: hold all four back paddles (L4+R4+L5+R5) + A to return to Steam mode.',
+				],
+				confirmLabel: 'Switch and lose the panel',
+				onConfirm: go,
+			};
+		} else if (!device.overBle && CLEAN_MODES.has(id)) {
+			confirming = {
+				title: `Switch to ${MODE_NAMES[id]}?`,
+				body: [
+					'The game/clean PlayStation modes (and PS3 / PS5 console) drop WebUSB + host-wake, so THIS PANEL WILL DISCONNECT and cannot reach the device while it is in this mode.',
+					'To get back, chord on the controller: hold all four back paddles (L4+R4+L5+R5) + A to return to Steam mode.',
+				],
+				confirmLabel: 'Switch and lose the panel',
+				onConfirm: go,
+			};
+		} else {
+			go();
 		}
-		confirming = {
-			title: `Switch to ${MODE_NAMES[id]}?`,
-			body: [
-				'The game/clean PlayStation modes (and PS3 / PS5 console) drop WebUSB + host-wake, so THIS PANEL WILL DISCONNECT and cannot reach the device while it is in this mode.',
-				'To get back, chord on the controller: hold all four back paddles (L4+R4+L5+R5) + A to return to Steam mode.',
-			],
-			confirmLabel: 'Switch and lose the panel',
-			onConfirm: () => void device.sendRaw([OP.setMode, id]),
-		};
 	}
 
 	const TAG_CLASS: Record<string, string> = {

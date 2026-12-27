@@ -98,6 +98,36 @@ describe('parseBlob', () => {
 		});
 	});
 
+	it('gates the BLE console cap at v25 and parses its flags', () => {
+		// v25 declared on a v24-length payload: the two BLE bytes are absent.
+		const shortP = new Uint8Array(198);
+		shortP.set(buildBlob());
+		shortP[0] = 25;
+		const capped = parseBlob(shortP);
+		expect(capped.caps.bleConsole).toBe(false);
+		expect(capped.ble).toEqual({ enabled: false, running: false, linked: false, blocked: false, intervalMs: 0 });
+
+		const p = new Uint8Array(200);
+		p.set(buildBlob());
+		p[0] = 25;
+		// enabled + running + linked, 30 ms interval
+		p[198] = 0x07;
+		p[199] = 30;
+		expect(parseBlob(p)).toMatchObject({
+			caps: { bleConsole: true },
+			ble: { enabled: true, running: true, linked: true, blocked: false, intervalMs: 30 },
+		});
+
+		// enabled but held off by Joy-Con 2 mode
+		p[198] = 0x09;
+		p[199] = 0;
+		expect(parseBlob(p).ble).toEqual({ enabled: true, running: false, linked: false, blocked: true, intervalMs: 0 });
+
+		// The same bytes on a v24 puck are not BLE state.
+		p[0] = 24;
+		expect(parseBlob(p).ble.enabled).toBe(false);
+	});
+
 	it('gates the post-v17 features off on a v17 puck', () => {
 		expect(s.caps).toMatchObject({
 			panelUpdate: true,
