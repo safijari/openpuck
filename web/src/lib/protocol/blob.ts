@@ -22,6 +22,7 @@ export const MODE_NAMES = [
 	'SInput (SDL native)',
 	'PS5 console (auth adapter)',
 	'Joy-Con 2',
+	'Xbox Series X|S',
 ] as const;
 
 /** Loop stages, indexed by the firmware's stage id. */
@@ -131,6 +132,8 @@ export interface Caps {
 	/** v24: Switch BLE console wake (jc2_wake): blob p[197..199] registered/state/enable +
 	 *  fields 103 (register / wake now) and 104 (enable). */
 	wake: boolean;
+	/** v25: Xbox Series X|S (mode 15). Marker only, like v23. */
+	xboxSeries: boolean;
 }
 
 export interface DeviceStatus {
@@ -221,6 +224,7 @@ export function parseBlob(p: Uint8Array): DeviceStatus {
 		machine: protocol >= 21 && p.length > 179,
 		joycon2: protocol >= 23,
 		wake: protocol >= 24 && p.length > 197,
+		xboxSeries: protocol >= 25,
 		slots: p.length >= 73,
 		slotStats: p.length >= 179,
 		typeConfig: p.length >= 73 + TYPE_COUNT * 9,

@@ -35,6 +35,7 @@ export const TYPE_DEFS: TypeDef[] = [
 			9: 'Back',
 			10: 'Start',
 			11: 'Guide',
+			18: 'Share (Series X|S)',
 			19: 'LT',
 			20: 'RT',
 			...DPAD,
@@ -146,6 +147,7 @@ export function etypeForMode(m: number): number {
 	switch (m) {
 		case 1:
 		case 10:
+		case 15:
 			return 0;
 		case 2:
 		case 4:
