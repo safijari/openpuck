@@ -65,6 +65,10 @@ returning controller stays on). The mechanism is [pair-raught](https://github.co
 wake macro, run on the same vendored [libjoycon2](https://github.com/bmmund/libjoycon2) stack
 as mode 14.
 
+**Bootloader chord:** hold all 4 back buttons, both triggers (fully pulled), A and D-pad down for 3
+seconds. The LED blinks 5 times and the puck reboots into its bootloader for flashing, the same as
+double-tapping reset. Pull the triggers before pressing A, since back-4 + A alone switches to Steam mode.
+
 **DirectInput mode** exists because Steam Input funnels everything through XInput, so only a handful of the
 controller's analog inputs can be live at once — a problem for flight and space sims, which bind axes through
 DirectInput. DirectInput itself caps a device at 8 axes, so this mode presents the controller as **two**
