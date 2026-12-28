@@ -11,6 +11,7 @@
 	import Mapping from '$lib/sections/Mapping.svelte';
 	import Feel from '$lib/sections/Feel.svelte';
 	import Desktop from '$lib/sections/Desktop.svelte';
+	import { buildXboxBlob } from '$lib/protocol/fixtures';
 	import { ui, type SectionId } from '$lib/state/ui.svelte';
 	import type { Component } from 'svelte';
 	import { bleSupported, device, supported, usbSupported } from '$lib/state/device.svelte';
@@ -51,6 +52,9 @@
 	if (fixture === 'dongle') {
 		device.loadDongleFixture();
 		logs.ok('loaded ReversePuck fixture (no device attached)');
+	} else if (fixture === 'xbox') {
+		device.loadFixture(buildXboxBlob());
+		logs.ok('loaded v26 fixture with Xbox controllers (no device attached)');
 	} else if (fixture === 'true') {
 		device.loadFixture();
 		logs.ok('loaded v17 fixture (no device attached)');

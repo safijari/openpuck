@@ -25,6 +25,17 @@
 #define HAPTIC_BLOCK_MS_DEFAULT 10000u
 // max relayed payload bytes per entry: RF frame = [E3][len][05][rid][payload] and MAXLEN=64 -> 60
 #define RELAY_MAXP 60u
+// One queued relay entry. Lives here (not haptics.cpp) so the BLE-input link
+// (xbox_link) can drain a slot's ring and re-frame the raw rid/payload for a
+// GATT write -- hapticPopRelayPayload() only hands out the ESB sub-TLV form.
+struct RelayMsg {
+	uint8_t rid, len;
+	bool isHaptic;
+	uint8_t data[RELAY_MAXP];
+	// set by the caller at relayEnqueue() time (see haptics.h) -- true iff a real controller reply is
+	// wanted for this specific message, i.e. whether rfConnFlushRelay appends the query-reply trailer.
+	bool expectReply;
+};
 // Controller power-off: hapticSendShutdown() relays Steam's confirmed "turn off controller" command (feature-0x01
 // cmd 0x9F, payload "off!" -- captured from the real puck). Sent as a small burst because the RF relay is NO-ACK.
 #define HAPTIC_SHUTDOWN_SHOTS 3u
@@ -171,6 +182,9 @@ void hapticStabTask();
 void rfConnQueueHapticRelay();
 bool hapticPopRelayPayload(int slot, uint8_t *out, uint8_t *outLen,
 			   uint8_t maxLen);
+// Pop one RAW queued entry (no on-air encoding) -- for consumers that re-frame
+// the payload themselves, e.g. the Xbox BLE link's rumble drain.
+bool hapticPopRelayMsg(int slot, RelayMsg *out);
 // returns true if a relay frame was actually transmitted this call (queue had an entry), so the poll loop can
 // count relay TXs separately from poll cycles.
 bool rfConnFlushRelay(uint8_t ch, uint8_t s1);

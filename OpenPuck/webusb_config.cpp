@@ -14,6 +14,7 @@
 #include "mode_joycon2_ble.h"
 #include "jc2_wake.h"
 #include "ble_console.h"
+#include "xbox_link.h"
 #include "usb_tx.h"
 #include "usb_mount.h" // modeSwitchReboot()
 #include "xinput_auth.h"
@@ -112,7 +113,12 @@ static bool boardCommand(uint8_t op)
 //                 state (Jc2WakeState: 0 idle, 1 advertising, 2 unlocking, 3 registering, 4 teardown);
 //                 p[199] wake enable (g_swWakeEn)]
 //                [v25: p[200] BLE config console flags (BLECON_ST_*); p[201] its connection interval, ms]
-#define WB_PAYLEN 200
+//                [v26: Xbox controllers (xbox_link): p[202] flags (b0 auto-reconnect, b1 blocked); p[203] pairing
+//                 state (xbt_pair_state_t); p[204] its error (xbt_err_t); p[205] seconds left to pair; then per pad
+//                 from p[206], 2x14B: {state, err, bond slot (0xFF none), battery %, interval in 1.25 ms units,
+//                 address x6 LSB first, product id u16 LE, rsvd}]
+#define WB_XBT_PAD 14
+#define WB_PAYLEN (204 + XBT_PADS * WB_XBT_PAD)
 // The blob send is drop-on-full (never blocks loop), so the vendor TX FIFO MUST be able to hold a whole blob
 // -- otherwise tud_vendor_write_available() never reaches the frame size and EVERY frame is dropped (blank
 // panel / stale mappings). The Makefile sets -DCFG_TUD_VENDOR_TX_BUFSIZE=256; guard it here so a build without
@@ -139,6 +145,8 @@ static void webusbBuildBlob(uint8_t *p)
 	// the version byte IS the advertisement, and the panel hides its Joy-Con 2 UI below 23;
 	// 25 = +BLE config console (ble_console: blob p[200] flags, p[201]
 	// interval; field 105 enable); the panel hides its BLE UI below 25;
+	// 26 = +Xbox controllers over BLE (xbox_link: blob p[202..], fields 106
+	// action + 107 auto-reconnect); the panel hides its Xbox UI below 26;
 	// 24 = +Switch BLE console wake (jc2_wake: blob p[197] registered,
 	// p[198] state, p[199] enable; fields 103 wake control + 104 enable); the
 	// panel hides its wake UI below 24;
@@ -161,7 +169,7 @@ static void webusbBuildBlob(uint8_t *p)
 	// 7 = +raw accel; 
 	// 6 = +swPro120/gyroScale)
 	// clang-format on
-	p[2] = 25;
+	p[2] = 26;
 	p[3] = g_usbMode;
 	p[4] = (uint8_t)g_mDiv;
 	p[5] = (uint8_t)g_mFric;
@@ -360,6 +368,27 @@ static void webusbBuildBlob(uint8_t *p)
 	// link's connection interval in ms (0 = no browser connected).
 	p[200] = bleConsoleStatus();
 	p[201] = bleConsoleIntervalMs();
+	xbt_info_t xi;
+
+	xboxLinkInfo(&xi);
+	p[202] = (uint8_t)((xi.autoconn ? 1 : 0) | (xi.blocked ? 2 : 0));
+	p[203] = xi.pair;
+	p[204] = xi.pair_err;
+	p[205] = xi.pair_secs;
+	for (uint8_t i = 0; i < XBT_PADS; i++) {
+		uint8_t *q = &p[206 + i * WB_XBT_PAD];
+		const xbt_pad_info_t &pad = xi.pad[i];
+
+		q[0] = pad.state;
+		q[1] = pad.err;
+		q[2] = pad.slot;
+		q[3] = pad.battery;
+		q[4] = pad.interval_125;
+		memcpy(&q[5], pad.addr, 6);
+		q[11] = (uint8_t)pad.pid;
+		q[12] = (uint8_t)(pad.pid >> 8);
+		q[13] = 0;
+	}
 }
 
 static void webusbSendBlob()
@@ -401,6 +430,11 @@ static void webusbBuildBondExport(uint8_t *p)
 	p[2] = 1; // format version
 	uint8_t mask = 0;
 	for (int s = 0; s < NSLOT; s++) {
+		// an Xbox pad's key only works from this puck: not exported
+		if (g_slot[s].ble) {
+			memset(&p[4 + s * 24], 0, 24);
+			continue;
+		}
 		if (g_slot[s].used)
 			mask |= (uint8_t)(1u << s);
 		memcpy(&p[4 + s * 24], g_slot[s].rec, 24);
@@ -1101,10 +1135,13 @@ static void panelPump(PanelRx &rx, int (*next)())
 						memcpy(g_slot[slot].rec,
 						       buf + 3, 24);
 						g_slot[slot].used = true;
+						// an Xbox pad in this slot moves to a
+						// free one on the reboot that follows
+						g_slot[slot].ble = false;
 						// see puck_hid 0xA2: never hand a stale queue to a new bond
 						if (!wasUsed)
 							relayClearSlot(slot);
-					} else {
+					} else if (!g_slot[slot].ble) {
 						memset(g_slot[slot].rec, 0, 24);
 						g_slot[slot].used = false;
 					}
@@ -1508,6 +1545,18 @@ static void panelPump(PanelRx &rx, int (*next)())
 				// the link this command arrived on.
 				case 105:
 					bleConsoleSetEnable(v != 0);
+					persist = false;
+					break;
+
+				// Xbox controllers (xbox_link.h): 106 is an action
+				// (XBT_ACT_*), 107 the auto-reconnect setting. Both
+				// save what they change themselves.
+				case 106:
+					xboxLinkAction(v);
+					persist = false;
+					break;
+				case 107:
+					xboxLinkSetAuto(v != 0);
 					persist = false;
 					break;
 				}

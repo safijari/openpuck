@@ -14,6 +14,11 @@
 struct Slot {
 	uint8_t rec[24];
 	bool used;
+	// This slot belongs to an Xbox controller over BLE (xbox_link), not to
+	// an RF bond. rf_link skips such slots, and rec is only an identity
+	// tag. xbox_link stores the assignment itself, so bonds.bin holds the
+	// slot as empty.
+	bool ble;
 	uint8_t resp[63];
 	uint16_t resp_len;
 

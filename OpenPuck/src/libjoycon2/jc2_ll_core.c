@@ -25,6 +25,7 @@
 #define LL_CTRL_VERSION_IND 0x0Cu
 #define LL_CTRL_REJECT_IND 0x0Du
 #define LL_CTRL_SLAVE_FEATURE_REQ 0x0Eu
+#define LL_CTRL_REJECT_EXT_IND 0x11u
 #define LL_CTRL_PING_REQ 0x12u
 #define LL_CTRL_PING_RSP 0x13u
 #define LL_CTRL_LENGTH_REQ 0x14u
@@ -37,6 +38,7 @@ static jc2_evt_log_t s_evt_log[JC2_EVT_LOG_DEPTH];
 static volatile uint8_t s_evt_count = 0u;
 static uint8_t s_conn_gen_seq = 0u;
 static const jc2_ll_profile_t *volatile s_profile = NULL;
+static const jc2_ll_profile_t *volatile s_link_profile[JC2_LL_LINKS];
 
 void jc2_ll_set_profile(const jc2_ll_profile_t *profile)
 {
@@ -44,6 +46,21 @@ void jc2_ll_set_profile(const jc2_ll_profile_t *profile)
 
 	s_profile = profile;
 	jc2_port_bh_unlock(key);
+}
+
+void jc2_ll_set_link_profile(uint8_t link, const jc2_ll_profile_t *profile)
+{
+	uint32_t key = jc2_port_bh_lock();
+
+	s_link_profile[link & JC2_LINK_MASK] = profile;
+	jc2_port_bh_unlock(key);
+}
+
+static const jc2_ll_profile_t *link_profile(const jc2_ll_conn_t *c)
+{
+	const jc2_ll_profile_t *p = s_link_profile[c->side & JC2_LINK_MASK];
+
+	return p ? p : s_profile;
 }
 
 void jc2_ll_log_evt(uint8_t evt_id, uint8_t side, uint16_t hdl)
@@ -68,6 +85,16 @@ const jc2_evt_log_t *jc2_ll_get_evt_log(uint8_t *out_max_len)
 	if (out_max_len)
 		*out_max_len = JC2_EVT_LOG_DEPTH;
 	return s_evt_log;
+}
+
+/* Drop unread events: a new owner of the Link Layer must not inherit the
+ * previous owner's connect/disconnect history. */
+void jc2_ll_evt_log_reset(void)
+{
+	uint32_t pm = jc2_port_irq_lock();
+
+	s_evt_count = 0u;
+	jc2_port_irq_unlock(pm);
 }
 
 static void rebuild_remap_table(jc2_ll_conn_t *c)
@@ -264,7 +291,7 @@ bool jc2_ll_accept_connect_ind(jc2_ll_conn_t *c, uint8_t side, uint8_t pdu_hdr,
 	memset(c, 0, sizeof(*c));
 	c->conn_gen = next_gen;
 	c->active = true;
-	c->side = side & 1u;
+	c->side = side & JC2_LINK_MASK;
 	memcpy(c->peer_addr, &pay34[0], 6);
 	c->peer_addr_type = (uint8_t)((pdu_hdr >> 6) & 1u);
 	c->csa2 = ((pdu_hdr >> 5) & 1u) != 0u;
@@ -324,6 +351,203 @@ bool jc2_ll_accept_connect_ind(jc2_ll_conn_t *c, uint8_t side, uint8_t pdu_hdr,
 	}
 	jc2_ll_log_evt(JC2_EVT_CONNECTED, c->side, 0u);
 	return true;
+}
+
+/*
+ * OpenPuck delta (NOTICE.md item 4): central-role connection initiation.
+ */
+
+/* Core Spec Vol 6 Part B 2.1.2 rules for a data-channel access address. */
+static bool access_addr_ok(uint32_t aa)
+{
+	uint32_t diff = aa ^ 0x8E89BED6u;
+	uint32_t edges = aa ^ (aa >> 1);
+	uint8_t transitions = 0u;
+	uint8_t run = 1u;
+	uint8_t i;
+
+	/* Not the advertising address, nor one bit away from it. */
+	if ((diff & (diff - 1u)) == 0u)
+		return false;
+	if ((aa & 0xFFFFu) == (aa >> 16) && (aa & 0xFFu) == ((aa >> 8) & 0xFFu))
+		return false;
+	for (i = 0u; i < 31u; i++) {
+		if ((edges >> i) & 1u) {
+			transitions++;
+			run = 1u;
+		} else if (++run > 6u) {
+			return false;
+		}
+	}
+	if (transitions > 24u)
+		return false;
+	/* At least two transitions in the six most significant bits. */
+	edges = (edges >> 26) & 0x1Fu;
+	return (edges & (edges - 1u)) != 0u;
+}
+
+static uint32_t new_access_addr(void)
+{
+	uint8_t r[4];
+	uint8_t tries;
+
+	for (tries = 0u; tries < 64u; tries++) {
+		uint32_t aa;
+
+		jc2_port_random_bytes(r, sizeof(r));
+		aa = (uint32_t)r[0] | ((uint32_t)r[1] << 8) |
+		     ((uint32_t)r[2] << 16) | ((uint32_t)r[3] << 24);
+		if (access_addr_ok(aa))
+			return aa;
+	}
+	return 0x5A3C96B1u;
+}
+
+bool jc2_ll_initiate_prepare(jc2_ll_conn_t *c, uint8_t link,
+			     const uint8_t our_addr[6], uint8_t our_addr_type,
+			     const uint8_t peer_addr[6], uint8_t peer_addr_type,
+			     uint16_t interval_125, uint16_t latency,
+			     uint16_t timeout_10ms, uint8_t out_pdu[36],
+			     jc2_link_diag_t *diag)
+{
+	uint8_t rnd[4];
+	uint8_t *pay;
+	uint8_t next_gen;
+	uint8_t i;
+
+	if (!c || !our_addr || !peer_addr || !out_pdu || c->active)
+		return false;
+	if (interval_125 < 6u || interval_125 > 3200u || latency > 499u ||
+	    timeout_10ms < 10u || timeout_10ms > 3200u)
+		return false;
+
+	next_gen = (uint8_t)(s_conn_gen_seq + 1u);
+	if (next_gen == 0u)
+		next_gen = 1u;
+	s_conn_gen_seq = next_gen;
+
+	jc2_port_random_bytes(rnd, sizeof(rnd));
+
+	memset(c, 0, sizeof(*c));
+	c->conn_gen = next_gen;
+	c->role = JC2_ROLE_MASTER;
+	c->side = link & JC2_LINK_MASK;
+	memcpy(c->peer_addr, peer_addr, 6);
+	c->peer_addr_type = peer_addr_type & 1u;
+	c->access_addr = new_access_addr();
+	c->crc_init = (uint32_t)rnd[0] | ((uint32_t)rnd[1] << 8) |
+		      ((uint32_t)rnd[2] << 16);
+	c->chan_id =
+		(uint16_t)((c->access_addr >> 16) ^ (c->access_addr & 0xFFFFu));
+	/* CSA #1; the hop increment is only legal in 5..16. */
+	c->hop_inc = (uint8_t)(5u + rnd[3] % 12u);
+	for (i = 0u; i < 4u; i++)
+		c->chm[i] = 0xFFu;
+	c->chm[4] = 0x1Fu;
+	rebuild_remap_table(c);
+
+	c->phy_rx = 1u;
+	c->phy_tx = 1u;
+	c->mtu = 23u;
+	c->interval_125 = interval_125;
+	c->latency = latency;
+	c->sup_timeout_10ms = timeout_10ms;
+	c->interval_us = (uint32_t)interval_125 * 1250u;
+	c->sup_timeout_us = (uint32_t)timeout_10ms * 10000u;
+	jc2_ll_next_data_channel(c);
+
+	/* ChSel (bit 5) clear selects CSA #1; TxAdd = InitA, RxAdd = AdvA. */
+	out_pdu[0] = (uint8_t)(0x05u | ((our_addr_type & 1u) << 6) |
+			       ((peer_addr_type & 1u) << 7));
+	out_pdu[1] = 34u;
+	pay = &out_pdu[2];
+	memcpy(&pay[0], our_addr, 6);
+	memcpy(&pay[6], peer_addr, 6);
+	jc2_write_u16_le(&pay[12], (uint16_t)c->access_addr);
+	jc2_write_u16_le(&pay[14], (uint16_t)(c->access_addr >> 16));
+	jc2_write_u16_le(&pay[16], (uint16_t)c->crc_init);
+	pay[18] = (uint8_t)(c->crc_init >> 16);
+	pay[19] = JC2_CIND_WIN_SIZE;
+	jc2_write_u16_le(&pay[20], 0u);
+	jc2_write_u16_le(&pay[22], interval_125);
+	jc2_write_u16_le(&pay[24], latency);
+	jc2_write_u16_le(&pay[26], timeout_10ms);
+	memcpy(&pay[28], c->chm, 5);
+	/* Bits 5..7: our sleep-clock accuracy; 5 = 31..50 ppm. */
+	pay[33] = (uint8_t)(c->hop_inc | (5u << 5));
+
+	if (diag) {
+		uint8_t prev_disc_cnt = diag->disc_cnt;
+		uint8_t prev_disc_rsn = diag->last_disc_reason;
+
+		memset(diag, 0, sizeof(*diag));
+		diag->disc_cnt = prev_disc_cnt;
+		diag->last_disc_reason = prev_disc_rsn;
+		diag->conn_interval_125 = interval_125;
+		diag->slave_latency = latency;
+		diag->sup_timeout_10ms = timeout_10ms;
+		diag->mtu = 23u;
+		diag->dle_tx_octets = 27u;
+		diag->dle_rx_octets = 27u;
+		diag->dle_tx_time_us = 328u;
+		diag->dle_rx_time_us = 328u;
+		diag->phy_tx = 1u;
+		diag->phy_rx = 1u;
+	}
+	return true;
+}
+
+void jc2_ll_cind_set_win_offset(uint8_t pdu[36], uint16_t offset_125)
+{
+	jc2_write_u16_le(&pdu[22], offset_125);
+}
+
+void jc2_ll_initiate_commit(jc2_ll_conn_t *c, uint32_t cind_end_us,
+			    uint32_t anchor_us)
+{
+	c->anchor_us = anchor_us;
+	c->created_us = cind_end_us;
+	c->last_rx_ok_us = cind_end_us;
+	jc2_port_dmb();
+	c->active = true;
+	jc2_ll_log_evt(JC2_EVT_CONNECTED, c->side, 0u);
+}
+
+bool jc2_ll_adv_is_connectable_from(uint8_t hdr, const uint8_t *payload,
+				    uint8_t len, const uint8_t addr[6],
+				    uint8_t addr_type,
+				    const uint8_t our_addr[6])
+{
+	uint8_t type = (uint8_t)(hdr & 0x0Fu);
+
+	if (len < 6u || ((hdr >> 6) & 1u) != (addr_type & 1u) ||
+	    memcmp(payload, addr, 6) != 0)
+		return false;
+	if (type == 0x00u)
+		return true;
+	return type == 0x01u && len == 12u && ((hdr >> 7) & 1u) == 0u &&
+	       memcmp(&payload[6], our_addr, 6) == 0;
+}
+
+uint32_t jc2_ll_first_event_delay(const jc2_ll_conn_t *other,
+				  uint32_t cind_end_us, uint32_t spacing_us)
+{
+	/* transmitWindowDelay for a CONNECT_IND is 1250 us. */
+	uint32_t earliest = 1250u + JC2_CIND_WIN_LEAD_US;
+	uint32_t want;
+	uint32_t late;
+
+	if (!other || other->interval_us == 0u)
+		return earliest;
+	want = other->anchor_us + spacing_us;
+	late = cind_end_us + earliest - want;
+	if ((int32_t)late <= 0)
+		late = 0u - ((0u - late) % other->interval_us);
+	else
+		late %= other->interval_us;
+	if ((int32_t)late <= 0)
+		return earliest + (0u - late);
+	return earliest + other->interval_us - late;
 }
 
 static bool instant_passed(uint16_t cur, uint16_t instant)
@@ -491,6 +715,87 @@ static void handle_ll_enc_req(jc2_ll_conn_t *c, const uint8_t *pay, uint8_t len,
 	(void)jc2_ll_enqueue_ctrl_pdu(c, start_req, sizeof(start_req), false);
 }
 
+/*
+ * OpenPuck delta (NOTICE.md item 4): the central's side of the encryption
+ * procedure (Core Spec Vol 6 Part B 5.1.3.1).
+ */
+static void unstage_plaintext(jc2_ll_conn_t *c, bool ctrl_too)
+{
+	uint32_t pm = jc2_port_irq_lock();
+
+	/* Staging only peeks at its queue, so the PDU is staged again later. */
+	if (c->staged_valid && !c->enc_tx &&
+	    (ctrl_too || c->staged_src != JC2_STAGED_LL_Q)) {
+		c->staged_valid = false;
+		c->staged_src = JC2_STAGED_NONE;
+	}
+	jc2_port_irq_unlock(pm);
+}
+
+bool jc2_ll_enc_start(jc2_ll_conn_t *c, const uint8_t ltk_le[16],
+		      const uint8_t rand[8], uint16_t ediv)
+{
+	uint8_t req[23];
+
+	if (!c || !c->active || c->role != JC2_ROLE_MASTER || c->secured ||
+	    c->enc_pending || !ltk_le || !rand)
+		return false;
+	memcpy(c->enc_ltk, ltk_le, 16);
+	jc2_port_random_bytes(c->enc_skdm, sizeof(c->enc_skdm));
+	jc2_port_random_bytes(c->enc_ivm, sizeof(c->enc_ivm));
+	req[0] = LL_CTRL_ENC_REQ;
+	memcpy(&req[1], rand, 8);
+	jc2_write_u16_le(&req[9], ediv);
+	memcpy(&req[11], c->enc_skdm, 8);
+	memcpy(&req[19], c->enc_ivm, 4);
+	c->enc_error = 0u;
+	c->enc_have_rsp = false;
+	c->enc_pending = true;
+	c->enc_pause_data = true;
+	unstage_plaintext(c, false);
+	return jc2_ll_enqueue_ctrl_pdu(c, req, sizeof(req), false);
+}
+
+static void enc_refused(jc2_ll_conn_t *c, uint8_t err)
+{
+	if (!c->enc_pending)
+		return;
+	c->enc_pending = false;
+	c->enc_pause_data = false;
+	c->enc_error = err ? err : 0x1Fu;
+}
+
+static void handle_ll_start_enc_req(jc2_ll_conn_t *c)
+{
+	uint8_t head;
+	uint32_t pm;
+
+	if (!c->enc_pending || !c->enc_have_rsp || c->enc_tx)
+		return;
+	jc2_ble_derive_sk(c->enc_ltk, c->enc_skdm, c->enc_skds, c->sk_be);
+	memcpy(&c->iv[0], c->enc_ivm, 4);
+	memcpy(&c->iv[4], c->enc_ivs, 4);
+
+	/* From here on the peer drops the link on any plaintext PDU. */
+	unstage_plaintext(c, true);
+	pm = jc2_port_irq_lock();
+	c->rx_ccm_cnt = 0u;
+	c->tx_ccm_cnt = 0u;
+	c->enc_tx = true;
+	c->enc_rx = true;
+	/* LL_START_ENC_RSP has to be the first encrypted PDU: queue-jump. */
+	head = (uint8_t)(c->ll_q_head - 1u);
+	if ((uint8_t)(c->ll_q_tail - head) <= JC2_LL_Q_DEPTH) {
+		jc2_ll_ctrl_pdu_t *q = &c->ll_q[head & (JC2_LL_Q_DEPTH - 1u)];
+
+		q->len = 1u;
+		q->is_term = 0u;
+		q->data[0] = LL_CTRL_START_ENC_RSP;
+		c->ll_q_head = head;
+	}
+	jc2_port_irq_unlock(pm);
+}
+
 static void handle_ll_length(jc2_ll_conn_t *c, uint8_t op, const uint8_t *pay,
 			     uint8_t len, jc2_link_diag_t *diag)
 {
@@ -566,6 +871,64 @@ static void handle_ll_phy_upd(jc2_ll_conn_t *c, const uint8_t *pay, uint8_t len,
 	}
 }
 
+/*
+ * OpenPuck delta (NOTICE.md item 4): control PDUs a central treats differently
+ * from the peripheral code below. Returns false for the ones both roles share.
+ */
+static bool handle_ll_ctrl_as_master(jc2_ll_conn_t *c, uint8_t op,
+				     const uint8_t *pay, uint8_t len)
+{
+	switch (op) {
+	case LL_CTRL_ENC_RSP:
+		if (len >= 13u && c->enc_pending) {
+			memcpy(c->enc_skds, &pay[1], 8);
+			memcpy(c->enc_ivs, &pay[9], 4);
+			c->enc_have_rsp = true;
+		}
+		return true;
+	case LL_CTRL_START_ENC_REQ:
+		handle_ll_start_enc_req(c);
+		return true;
+	case LL_CTRL_START_ENC_RSP:
+		if (c->enc_tx) {
+			c->enc_pending = false;
+			c->enc_pause_data = false;
+			c->secured = true;
+			jc2_ll_log_evt(JC2_EVT_SEC_UPD, c->side, 0u);
+		}
+		return true;
+	case LL_CTRL_REJECT_IND:
+		enc_refused(c, (len >= 2u) ? pay[1] : 0u);
+		return true;
+	case LL_CTRL_REJECT_EXT_IND:
+		if (len >= 3u && pay[1] == LL_CTRL_ENC_REQ)
+			enc_refused(c, pay[2]);
+		return true;
+	case LL_CTRL_UNKNOWN_RSP:
+		if (len >= 2u && pay[1] == LL_CTRL_ENC_REQ)
+			enc_refused(c, 0x1Au);
+		return true;
+	/*
+	 * Procedures our central profile does not advertise, answered as
+	 * unknown so the peer stays on 1M / 27 octets, plus PDUs only a
+	 * central may send.
+	 */
+	case LL_CTRL_LENGTH_REQ:
+	case LL_CTRL_PHY_REQ:
+	case LL_CTRL_CONNECTION_UPDATE_IND:
+	case LL_CTRL_CHANNEL_MAP_IND:
+	case LL_CTRL_PHY_UPDATE_IND:
+	case LL_CTRL_ENC_REQ: {
+		uint8_t unk[2] = { LL_CTRL_UNKNOWN_RSP, op };
+
+		(void)enqueue_tx_pdu(c, 0x03u, unk, sizeof(unk), false);
+		return true;
+	}
+	default:
+		return false;
+	}
+}
+
 static void handle_ll_ctrl(jc2_ll_conn_t *c, const uint8_t *pay, uint8_t len,
 			   jc2_link_diag_t *diag, const jc2_ll_callbacks_t *cbs)
 {
@@ -574,6 +937,10 @@ static void handle_ll_ctrl(jc2_ll_conn_t *c, const uint8_t *pay, uint8_t len,
 	if (len == 0u)
 		return;
 	op = pay[0];
+
+	if (c->role == JC2_ROLE_MASTER &&
+	    handle_ll_ctrl_as_master(c, op, pay, len))
+		return;
 
 	switch (op) {
 	case LL_CTRL_CONNECTION_UPDATE_IND:
@@ -639,7 +1006,7 @@ static void handle_ll_ctrl(jc2_ll_conn_t *c, const uint8_t *pay, uint8_t len,
 						     0x00,
 						     0x00,
 						     0x00 };
-		const jc2_ll_profile_t *prof = s_profile;
+		const jc2_ll_profile_t *prof = link_profile(c);
 
 		if (prof && prof->ll_features) {
 			uint8_t rsp[9];
@@ -706,7 +1073,7 @@ static void deliver_l2cap(jc2_ll_conn_t *c, uint16_t cid, const uint8_t *data,
 			  uint16_t len, jc2_link_diag_t *diag,
 			  const jc2_ll_callbacks_t *cbs)
 {
-	const jc2_ll_profile_t *prof = s_profile;
+	const jc2_ll_profile_t *prof = link_profile(c);
 
 	if (prof && prof->l2cap_rx) {
 		prof->l2cap_rx(c->side, cid, data, len, prof->user_ctx);
@@ -794,7 +1161,12 @@ static bool stage_raw_pdu(jc2_ll_conn_t *c, uint8_t gen, uint8_t llid,
 		ccm_cnt = c->tx_ccm_cnt;
 		did_enc = true;
 		tmp[1] = (uint8_t)(pt_len + 4u);
-		jc2_ble_ccm_encrypt(c->sk_be, c->iv, ccm_cnt, false, hdr0, pt,
+		/*
+		 * The direction bit is role-dependent: a master's TX is the
+		 * master->slave direction, a slave's TX is not.
+		 */
+		jc2_ble_ccm_encrypt(c->sk_be, c->iv, ccm_cnt,
+				    c->role == JC2_ROLE_MASTER, hdr0, pt,
 				    pt_len, &tmp[2]);
 		raw_total = (uint16_t)(pt_len + 6u);
 	} else {
@@ -969,4 +1341,85 @@ const uint8_t *jc2_ll_arq_step_rx(jc2_ll_conn_t *c, uint8_t rx_hdr,
 	tx_ptr[0] = (uint8_t)((tx_ptr[0] & 0xE3u) | ((c->nesn & 1u) << 2) |
 			      ((c->tx_sn & 1u) << 3) | md);
 	return tx_ptr;
+}
+
+/*
+ * OpenPuck delta (NOTICE.md item 4): the central's half of the same
+ * acknowledgement scheme. Empty PDUs carry sequence numbers like any other: an
+ * unacknowledged one has to be repeated before anything else is sent, or the
+ * peer takes the next data PDU for the retransmission and drops it.
+ */
+const uint8_t *jc2_ll_master_tx(jc2_ll_conn_t *c)
+{
+	uint8_t *tx;
+
+	if (!c || !c->active)
+		return NULL;
+
+	if (c->tx_inflight) {
+		tx = c->inflight_buf.bytes;
+	} else if (!c->last_empty_unacked && c->staged_valid) {
+		uint16_t raw_total = (uint16_t)(c->staged_buf.bytes[1] + 2u);
+
+		memcpy(c->inflight_buf.bytes, c->staged_buf.bytes, raw_total);
+		c->inflight_is_input = c->staged_is_input;
+		c->inflight_is_term = c->staged_is_term;
+		if (c->staged_src == JC2_STAGED_LL_Q &&
+		    c->ll_q_head != c->ll_q_tail)
+			c->ll_q_head++;
+		else if (c->staged_src == JC2_STAGED_ATT_Q &&
+			 c->tx_q_head != c->tx_q_tail)
+			c->tx_q_head++;
+		c->staged_src = JC2_STAGED_NONE;
+		c->staged_valid = false;
+		c->tx_inflight = true;
+		tx = c->inflight_buf.bytes;
+	} else {
+		c->empty_buf.bytes[0] = 0x01u;
+		c->empty_buf.bytes[1] = 0x00u;
+		c->last_empty_unacked = true;
+		tx = c->empty_buf.bytes;
+	}
+
+	/* MD stays clear: every event is a single exchange. */
+	tx[0] = (uint8_t)((tx[0] & 0x03u) | ((c->nesn & 1u) << 2) |
+			  ((c->tx_sn & 1u) << 3));
+	return tx;
+}
+
+void jc2_ll_master_rx(jc2_ll_conn_t *c, uint8_t rx_hdr, uint8_t rx_len,
+		      bool can_store, bool *out_new_rx, bool *out_term_acked,
+		      jc2_link_diag_t *diag)
+{
+	uint8_t rx_nesn = (uint8_t)((rx_hdr >> 2) & 1u);
+	uint8_t rx_sn = (uint8_t)((rx_hdr >> 3) & 1u);
+
+	*out_new_rx = false;
+	*out_term_acked = false;
+
+	if (rx_nesn != c->tx_sn) {
+		c->tx_sn ^= 1u;
+		c->last_empty_unacked = false;
+		if (c->tx_inflight) {
+			c->tx_inflight = false;
+			if (diag)
+				diag->tx_win_cnt++;
+			if (c->terminate_pending && c->inflight_is_term) {
+				c->active = false;
+				if (diag) {
+					diag->disc_cnt++;
+					diag->last_disc_reason =
+						c->terminate_reason;
+				}
+				jc2_ll_log_evt(JC2_EVT_DISCONNECTED, c->side,
+					       c->terminate_reason);
+				*out_term_acked = true;
+				return;
+			}
+		}
+	}
+	if (rx_sn == c->nesn && (rx_len == 0u || can_store)) {
+		c->nesn ^= 1u;
+		*out_new_rx = true;
+	}
 }

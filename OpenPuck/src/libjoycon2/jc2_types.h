@@ -229,6 +229,8 @@ typedef struct {
 	uint32_t rx_vib;
 	uint32_t tx_win_cnt;
 	uint32_t evt_win_cnt;
+	uint16_t mrx_crcfail; // master RX windows that ended on a CRC error
+	uint16_t mrx_noend; // master RX windows that expired with no PDU
 	uint32_t tx_win_us;
 	uint8_t phy_tx;
 	uint8_t phy_rx;

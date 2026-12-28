@@ -533,17 +533,22 @@ static unsigned long g_lastStream = 0;
 
 // Any-slot link helper: true if ANY bonded slot is currently hearing F-type replies (within 300 ms).
 // Used for the "we're connected to at least one controller" decisions (beacon pacing, wake detect).
+// Xbox-over-BLE slots (g_slot[s].ble) are excluded: they are not RF links, and
+// xbox_link runs its own wake/reconnect lifecycle.
 bool anySlotLinkUp()
 {
 	for (int s = 0; s < NSLOT; s++)
-		if (g_slot[s].used && millis() - g_connReplyMs[s] < 300)
+		if (g_slot[s].used && !g_slot[s].ble &&
+		    millis() - g_connReplyMs[s] < 300)
 			return true;
 	return false;
 }
 
 static void rfHostFrameOnce(int slot, bool discovery)
 {
-	if (slot < 0 || slot >= NSLOT || !g_slot[slot].used)
+	// Xbox slots carry an "XBT" tag in rec, not an ibex bond -- beaconing
+	// them would emit a garbage host frame on their behalf.
+	if (slot < 0 || slot >= NSLOT || !g_slot[slot].used || g_slot[slot].ble)
 		return;
 	// [proteus_uuid 4][ibex_uuid 4][serial 16]
 	uint8_t *rec = g_slot[slot].rec;
@@ -622,7 +627,9 @@ static uint8_t rfChannelLiveMask(unsigned long now)
 {
 	uint8_t mask = 0;
 	for (uint8_t s = 0; s < NSLOT; s++) {
-		if (!g_slot[s].used || !g_connReplyMs[s])
+		// Xbox-over-BLE slots are not RF links: the QoS/channel
+		// machinery must not treat their heartbeat as RF liveness.
+		if (!g_slot[s].used || g_slot[s].ble || !g_connReplyMs[s])
 			continue;
 		if ((uint32_t)(now - g_connReplyMs[s]) < 1200u)
 			mask |= (uint8_t)(1u << s);
@@ -4015,7 +4022,10 @@ static void rfConnStep()
 {
 	int firstUsed = -1;
 	for (int k = 0; k < NSLOT; k++)
-		if (g_slot[k].used) {
+		// Xbox-over-BLE slots are gated here (before any tier logic):
+		// a never-polled slot reads as "phantom" and would be polled at
+		// the 2 s cold cadence forever.
+		if (g_slot[k].used && !g_slot[k].ble) {
 			firstUsed = k;
 			break;
 		}
@@ -4131,7 +4141,7 @@ static void rfConnStep()
 		static int acqIdx = 0;
 		for (int n = 0; n < NSLOT; n++) {
 			int k = (acqIdx + n) % NSLOT;
-			if (g_slot[k].used) {
+			if (g_slot[k].used && !g_slot[k].ble) {
 				acqIdx = (k + 1) % NSLOT;
 				doPoll(k);
 				break;
@@ -4145,7 +4155,7 @@ static void rfConnStep()
 		//   - "quiet": briefly silent (fade) -> back off to SLOT_QUIET_RETRY_MS until it recovers or goes cold;
 		//   - "phantom": NEVER replied while another controller is live (e.g. a stale bond from a cloned backup).
 		for (int k = 0; k < NSLOT; k++) {
-			if (!g_slot[k].used)
+			if (!g_slot[k].used || g_slot[k].ble)
 				continue;
 			bool everReplied = g_connReplyMs[k] != 0;
 			unsigned long silentMs =
@@ -4228,6 +4238,11 @@ void rfLinkTask()
 		static bool wasUp[NSLOT] = {};
 		static const uint8_t neutral45[46] = { 0x45 };
 		for (int s = 0; s < NSLOT; s++) {
+			// Xbox-over-BLE slots: xbox_link zeroes g_in and the
+			// stamps itself on the disconnect edge; the stream modes
+			// emit the zeroed input, so no synthetic neutral here.
+			if (g_slot[s].ble)
+				continue;
 			bool up = g_slot[s].used && g_connReplyMs[s] != 0 &&
 				  (millis() - g_connReplyMs[s] < 300u);
 			if (wasUp[s] && !up) {
@@ -4262,7 +4277,11 @@ void rfLinkTask()
 		unsigned long nowMs2 = millis();
 		bool anyEverConnected = false, allStalled = true;
 		for (int s = 0; s < NSLOT; s++) {
-			if (!(g_slot[s].used && g_connReplyMs[s] != 0))
+			// Xbox-over-BLE slots are invisible to the RF stall
+			// logic: a healthy BLE link must not mask a wedged RF
+			// link (and their heartbeat would keep allStalled false).
+			if (!(g_slot[s].used && !g_slot[s].ble &&
+			      g_connReplyMs[s] != 0))
 				continue;
 			anyEverConnected = true;
 			if ((uint32_t)(nowMs2 - g_connReplyMs[s]) < RF_STALL_MS)

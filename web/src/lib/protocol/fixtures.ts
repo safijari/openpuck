@@ -150,3 +150,17 @@ export function buildDongleFrame(): Uint8Array {
 	});
 	return p;
 }
+
+/**
+ * A v26 puck with two Xbox controllers: pad 0 streaming in slot 3, pad 1 in
+ * slot 2, having forgotten its bond.
+ */
+export function buildXboxBlob(): Uint8Array {
+	const p = new Uint8Array(232);
+	p.set(buildBlob());
+	p[0] = 26;
+	p[200] = 1; // auto-reconnect
+	p.set([4, 0, 2, 87, 8, 0x44, 0x9a, 0xf1, 0x26, 0x35, 0x0c, 0x13, 0x0b, 0], 204);
+	p.set([2, 7, 1, 0, 0, 0x10, 0x32, 0x54, 0x76, 0x98, 0x0c, 0, 0, 0], 218);
+	return p;
+}

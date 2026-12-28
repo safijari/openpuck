@@ -5,6 +5,7 @@
 	import { bondedCount, parseBackup, type Backup } from '$lib/protocol/backup';
 	import { logs } from '$lib/state/log.svelte';
 	import ConfirmDialog, { type ConfirmSpec } from '$lib/components/ConfirmDialog.svelte';
+	import XboxControllers from '$lib/sections/XboxControllers.svelte';
 	import PairedPucks from '$lib/sections/PairedPucks.svelte';
 	import Panel from '$lib/components/Panel.svelte';
 	import Stat from '$lib/components/Stat.svelte';
@@ -143,6 +144,10 @@
 				<p class="text-app-muted mt-2 text-xs">Use the Bluetooth button in the top bar to connect without the cable.</p>
 			{/if}
 		</Panel>
+	{/if}
+
+	{#if !device.isDongle}
+		<XboxControllers />
 	{/if}
 
 	{#if !device.isDongle}

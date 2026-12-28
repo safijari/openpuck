@@ -12,7 +12,7 @@ CLANG_FORMAT ?= $(shell command -v clang-format-18 \
 
 # All hand-written C/C++ sources. Generated headers (git_version.h) are
 # gitignored and excluded here so formatting never touches them.
-FORMAT_FILES := $(shell find OpenPuck ReversePuckFirmware puck_sniffer pairtui \
+FORMAT_FILES := $(shell find OpenPuck ReversePuckFirmware puck_sniffer ble_sniffer pairtui \
 	\( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' -o -name '*.ino' \) \
 	-not -name 'git_version.h' -not -path 'OpenPuck/src/libxsm3/*')
 
@@ -75,7 +75,8 @@ RP_UPLOAD = arduino-cli upload -b $(FQBN) -p "$(FLASH_PORT)" ReversePuckFirmware
 
 .PHONY: format format-check check build build-raytac uf2 package-raytac \
 	flash-raytac deploy-raytac provision-raytac-softdevice build-recovery \
-	reversepuck reversepuck-flash reversepuck-deploy flash deploy version-stamp
+	reversepuck reversepuck-flash reversepuck-deploy flash deploy version-stamp \
+	ble-sniffer
 
 ## Refresh OpenPuck/git_version.h when its hash no longer matches HEAD (or it is missing),
 ## so local compiles cannot silently bake in a stale provenance stamp. Guarded, never
@@ -153,6 +154,17 @@ build-recovery:
 uf2:
 	$(MAKE) build BUILD_PATH=$(UF2_BUILD_PATH) OUTPUT_DIR=$(UF2_OUTPUT_DIR) EXTRA_FLAGS="$(EXTRA_FLAGS)"
 	./gen_uf2.sh $(UF2_OUTPUT_DIR)/OpenPuck.ino.hex $(UF2_OUTPUT_DIR)/OpenPuck.ino.uf2
+
+## Build the BLE advertising-channel sniffer (ble_sniffer/, a passive debug tool
+## for the Xbox-over-BLE bring-up) and package it as a drag-and-drop .uf2. It
+## needs only the USB flags (no CFG_TUD_HID): it is a CDC-only sketch.
+## Usage: make ble-sniffer   ->  build/ble_sniffer/ble_sniffer.ino.uf2
+BLE_SNIFFER_BUILD_PATH ?= build/cache/ble_sniffer
+BLE_SNIFFER_OUTPUT_DIR ?= build/ble_sniffer
+ble-sniffer:
+	mkdir -p $(BLE_SNIFFER_BUILD_PATH) $(BLE_SNIFFER_OUTPUT_DIR)
+	arduino-cli compile --clean -b $(FQBN) --build-path $(BLE_SNIFFER_BUILD_PATH) --output-dir $(BLE_SNIFFER_OUTPUT_DIR) --build-property "build.extra_flags=-DNRF52840_XXAA {build.flags.usb}" ble_sniffer
+	./gen_uf2.sh $(BLE_SNIFFER_OUTPUT_DIR)/ble_sniffer.ino.hex $(BLE_SNIFFER_OUTPUT_DIR)/ble_sniffer.ino.uf2
 
 ## Compile the ReversePuck controller dongle firmware (28DE:1302) with its WebUSB vendor flags baked in.
 reversepuck:

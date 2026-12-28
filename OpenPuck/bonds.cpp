@@ -24,9 +24,11 @@ void saveBonds()
 	File f(InternalFS);
 	if (f.open(BOND_FILE, FILE_O_WRITE)) {
 		for (int i = 0; i < NSLOT; i++) {
-			uint8_t u = g_slot[i].used ? 1 : 0;
+			static const uint8_t none[24] = { 0 };
+			bool ble = g_slot[i].ble;
+			uint8_t u = g_slot[i].used && !ble ? 1 : 0;
 			f.write(&u, 1);
-			f.write(g_slot[i].rec, 24);
+			f.write(ble ? none : g_slot[i].rec, 24);
 		}
 		f.close();
 	}

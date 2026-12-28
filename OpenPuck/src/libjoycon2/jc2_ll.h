@@ -64,6 +64,49 @@ bool jc2_ll_send_l2cap(uint8_t side, uint16_t cid, const uint8_t *data,
 		       uint16_t len);
 void jc2_ll_drop(uint8_t side);
 
+/*
+ * OpenPuck delta (NOTICE.md item 4): central role, on links JC2_MAX_LINKS and
+ * up. No callbacks: the owner polls link state from loop context, reads the
+ * disconnect reason from jc2_ll_get_diag(), and receives L2CAP frames through
+ * jc2_ll_set_link_profile(). Coexists with advertising and with peripheral
+ * links.
+ *
+ * jc2_ll_scan_start: listen dwell_us on one advertising channel, rest
+ * pause_us, move to the next. With report set, every PDU heard goes to a ring
+ * drained by jc2_ll_scan_pop(). Calling it again only changes the parameters.
+ * jc2_ll_connect_arm: connect to this peer the next time the scanner hears it
+ * advertise connectably. Uses the link's jc2_ll_set_mac() address as a public
+ * one. Interval in 1.25 ms units, supervision timeout in 10 ms units. Give
+ * links that should coexist the same interval; they are spaced apart then.
+ * jc2_ll_is_connected() turns true when the CONNECT_IND is out,
+ * jc2_ll_is_established() once the peer has answered on the new link.
+ * jc2_ll_start_enc: encrypt with an LTK (rand/ediv as the peer distributed
+ * them) or an STK (both zero). jc2_ll_is_secured() reports success,
+ * jc2_ll_enc_error() the peer's refusal as an HCI error code (0x06 = it no
+ * longer has the key).
+ */
+void jc2_ll_scan_start(uint32_t dwell_us, uint32_t pause_us, bool report);
+void jc2_ll_scan_stop(void);
+bool jc2_ll_scan_active(void);
+bool jc2_ll_scan_pop(jc2_scan_rec_t *out);
+
+bool jc2_ll_connect_arm(uint8_t link, const uint8_t peer_addr[6],
+			uint8_t peer_addr_type, uint16_t interval_125,
+			uint16_t latency, uint16_t timeout_10ms);
+/*
+ * Extra test an advert must pass before the link connects to it, called from
+ * the radio ISR with ~100 us to spare. Set it before arming; NULL = none.
+ */
+typedef bool (*jc2_adv_filter_t)(uint8_t hdr, const uint8_t *payload,
+				 uint8_t len);
+void jc2_ll_set_connect_filter(uint8_t link, jc2_adv_filter_t filter);
+void jc2_ll_connect_disarm(uint8_t link);
+bool jc2_ll_connect_armed(uint8_t link);
+bool jc2_ll_is_established(uint8_t link);
+bool jc2_ll_start_enc(uint8_t link, const uint8_t ltk_le[16],
+		      const uint8_t rand[8], uint16_t ediv);
+uint8_t jc2_ll_enc_error(uint8_t link);
+
 /* Mask/unmask bottom-half IRQ while leaving priority-0 radio IRQs unmasked. */
 uint32_t jc2_ll_lock_bottom_half(void);
 void jc2_ll_unlock_bottom_half(uint32_t prev_key);

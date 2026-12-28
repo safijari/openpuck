@@ -43,6 +43,19 @@ bool jc2_lb_connect(jc2_lb_central_t *cent, uint8_t side, uint8_t pdu_hdr,
 		    const uint8_t pay34[34]);
 
 /*
+ * OpenPuck delta (NOTICE.md item 4): central role. The test plays the
+ * peripheral: jc2_lb_hear_adv() puts one of its adverts on the air (true = a
+ * CONNECT_IND came back, returned in out_cind), then each connection event is
+ * jc2_lb_master_tx() followed by jc2_lb_master_rx() with the raw answer (NULL =
+ * nothing heard; can_store = false = receive ring full).
+ */
+bool jc2_lb_hear_adv(uint8_t ch, uint8_t hdr, const uint8_t *payload,
+		     uint8_t len, uint8_t *out_link, uint8_t out_cind[36]);
+bool jc2_lb_master_tx(uint8_t link, uint8_t *out_air, uint8_t *out_len);
+void jc2_lb_master_rx(uint8_t link, const uint8_t *rx_air, bool can_store);
+void jc2_lb_link_loss(uint8_t link, uint8_t reason);
+
+/*
  * Execute one simulated BLE connection event (Central -> Peripheral RX +
  * Peripheral -> Central TX + bottom-half RX processing + anchor/channel step).
  * Returns false if link is inactive or Central-side CCM MIC verification fails.

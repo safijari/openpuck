@@ -5,6 +5,7 @@
 #include "identity.h"
 #include "jc2_wake.h"
 #include "radio.h"
+#include "xbox_link.h"
 #include "src/libjoycon2/jc2_ll.h"
 #include <Arduino.h>
 #include <nrf.h>
@@ -395,7 +396,10 @@ bool rfRadioEnter()
 		s_gapDepth++;
 		return true;
 	}
-	if (s_run) {
+	// The Xbox-over-BLE link is the other radio owner: while it scans,
+	// links, or streams, the ESB tasks run only inside Link Layer gaps,
+	// exactly as they do for the console's own link.
+	if (s_run || xboxLinkRadioBusy()) {
 		uint32_t nowUs = jc2_ll_now_us();
 
 		if (!jc2_ll_acquire_gap(s_gapNeedUs)) {

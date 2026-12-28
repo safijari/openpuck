@@ -32,10 +32,11 @@ Protocol notes and Switch 2 Joy-Con 2 BLE / GATT / report documentation live in
 ## OpenPuck delta (local patches on top of v0.1.0)
 
 The vendored copy carries small local patches for the Switch-mode BLE console
-wake (`jc2_wake.cpp`, items 1-2) and for the BLE config console
-(`ble_console.cpp`, item 3). Re-apply these after any `sync-libjoycon2.sh` run,
-and consider upstreaming them -- they are generic primitives, not
-OpenPuck-specific:
+wake (`jc2_wake.cpp`, items 1-2), for the BLE config console
+(`ble_console.cpp`, item 3), and for the central role that Xbox-controller-
+over-BLE input needs (`xbox_link`, item 4). Re-apply these after any
+`sync-libjoycon2.sh` run, and consider upstreaming them -- they are generic
+primitives, not OpenPuck-specific:
 
 1. `jc2_proto.h/.c` -- `jc2_proto_adv_set_wake()`: sets/clears the Switch 2
    wake-request byte (0x81) at adv31[16] (payload[9] of the Nintendo 0x0553
@@ -60,5 +61,31 @@ OpenPuck-specific:
      SCAN_RSP, RxAdd match on SCAN_REQ / CONNECT_IND) and a configurable
      advertising interval in place of the fixed 18.5 ms.
    - `jc2_ll_drop()`: abandon a link locally without LL_TERMINATE_IND.
+4. `jc2_ll.h`, `jc2_ll_core.h/.c`, `jc2_ll_nrf52.c`, `jc2_ll_loopback.h/.c` --
+   the central (master) role, and more than one host on the Link Layer, for
+   Xbox controllers over BLE (docs/XBOXBT.md). Nothing here runs until a scan or
+   a connection is requested, so the peripheral paths behave as before.
+   - `JC2_MAX_LINKS` is 4: links 0-1 stay with the peripheral host (Joy-Con 2 or
+     the BLE console), links 2-3 are the pads. `jc2_ll_set_link_profile()` gives
+     a link callbacks of its own; `jc2_ll_init(NULL)` keeps the existing ones.
+   - `jc2_ll_scan_start()/stop()/pop()`: duty-cycled scanner on channels
+     37/38/39. Adverts go to a loop-context ring.
+   - `jc2_ll_connect_arm()` + `jc2_ll_set_connect_filter()`: the CONNECT_IND is
+     sent from the radio ISR, T_IFS (150 us) after the advert it answers. The
+     advertiser listens at that moment only, so it cannot be sent from loop().
+     It carries the connection's access address and CRC seed in its payload but
+     goes out with the advertising ones.
+   - Master connection events are transmit-first and timed by hardware: TIMER0
+     CC0 starts the radio through the pre-programmed PPI channel 20, so interrupt
+     latency does not move the anchor. `jc2_ll_master_tx()` / `_rx()` (core) hold
+     the acknowledgement logic. The radio transmits from a copy, so a CPU stall
+     (flash erase) can not corrupt the PDU that may have to be sent again.
+   - The event scheduler serves any mix of links: master anchors are placed
+     `JC2_MASTER_SPACING_US` apart, and the radio gaps the ESB code runs in are
+     computed over all links.
+   - `jc2_ll_start_enc()`: initiator side of the encryption procedure.
+   - The loopback backend can play the peer of a master link
+     (`jc2_lb_hear_adv()`, `jc2_lb_master_tx()/_rx()`, `jc2_lb_link_loss()`);
+     tests/xboxbt drives it with simulated controllers.
 
 Everything else is upstream v0.1.0 unmodified.

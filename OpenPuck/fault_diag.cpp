@@ -75,7 +75,7 @@ uint32_t faultDiagHangLR()
 static const char *const STAGE_STR[] = { "webusb", "ctrl.task", "serial",
 					 "rfdiag", "rflink",	"haptic",
 					 "led",	   "usbmount",	"usbtx",
-					 "blecon" };
+					 "blecon", "xbox" };
 #define STAGE_COUNT ((uint8_t)(sizeof STAGE_STR / sizeof STAGE_STR[0]))
 
 static const char *const REASON_STR[RR_COUNT] = {
