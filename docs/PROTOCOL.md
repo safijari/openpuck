@@ -503,7 +503,10 @@ Status blob payload:
 [22] persist-mode flag
 ```
 
-Later fields are appended (the version byte says how far the payload goes). From version 20 the tail carries
+Later fields are appended (the version byte says how far the payload goes). Version 23 appends nothing —
+it is a capability marker: ≥ 23 also means the firmware carries mode 14 (Switch 2 Joy-Con 2 over BLE) and
+the non-persistent field-102 pair trigger, and the panel keeps its Joy-Con 2 options hidden below it.
+From version 20 the tail carries
 the per-emulated-type trackpad-to-stick mapping at payload bytes 187..194 — two bytes per type
 (`{left pad, right pad}`), each `0` off / `1` left stick / `2` right stick. Set with
 `0x02 <80 + type*2 + pad> <value>`. Fields 40..75 are the per-type config block, so the mapping starts at 80.
@@ -544,6 +547,51 @@ acked with a status blob so the host's read-after-write keeps the OUT pipe flowi
 reboot regenerates the session addresses from the new UUIDs and the restored puck reproduces both the pairings
 and all settings. Other settings (mouse, chords, per-type button maps, Switch Pro gyro mapping) ride in the
 backup file as plain `0x02` field values, not in the bond commands.
+
+### 10.2 Browser pairing & management (WebHID)
+
+The panel (`index.html`) can pair, name, reorder and unpair controllers **without Steam**, over WebHID — the
+same feature-report channel `scpair.py` and `pairtui` drive. It works against the **Valve puck**, the
+**OpenPuck** and the **Steam Machine receiver** alike (all answer the puck commands on the vendor collection
+of each bond-slot interface), against a **controller plugged in over USB**, and — the wireless path — against
+a controller **already connected to a puck**, through that puck's feature-1 relay (§3.3): rid-1 writes on a
+slot interface are forwarded over RF, and rid-1 reads stall (`pendingQueryCmd`, §3.2) until the controller's
+tag-4 answer lands. No firmware change is involved; it is pre-existing behavior on all three device types.
+
+Framing everywhere: `SET feature [rid][cmd][len][payload…]`, padded to the 63-byte report size; replies
+`[?rid?][cmd][len][payload…]` (Chrome may or may not keep the leading report-id byte, so readers locate the
+echoed command and retry on mismatch — Steam polling the same interfaces can interleave its own queries).
+
+| what | how |
+|---|---|
+| puck bond write / clear | rid 2, `0xA2 [key 8][serial/name 16]` (24 zero bytes clears the slot) |
+| puck bond read | rid 2, `0xA3` → `[0xA3][0x18][24-byte rec]` |
+| puck link state | rid 2, `0xB4` → state byte `0x02` = a controller is connected on this slot |
+| puck serial / kind | rid 2, `0xAE [1]` = serial sticker, `[3]` = "OpenPuck \<ver\>" vs a bare git hash |
+| controller bond read | rid 1, `0xED ["esb/bond\0"]` / `["esb/bond_2\0"]` → `[key 8][serial/name 16]`; `["user/wireless_transport\0"]` → `2`/`3` = which slot is selected |
+| controller bond write | rid 1, `0xEE [name\0][key 8][serial 16]` then `0xEF [name\0]` (24 zero bytes wipes the slot) |
+| controller reboot | rid 1, `0x95` (plain) / `0x95 52 AF 27 A4` (into wireless) |
+
+**Naming** = the bond record's 16-byte serial field (≤15 printable chars, NUL-padded) — the `scpair.py`
+`--puck-name`/`--controller-name` convention — so a name travels with the record into every tool (the puck
+slot record names the *controller*, the controller's record names the *puck*). **Reordering** = swapping the
+two `esb/bond*` records: which puck is Slot 1 / Slot 2, the pair selected at power-on with RB / LB + A +
+Steam. **Pairing** = a fresh `crypto.getRandomValues` key → `0xA2` on the puck → `0xEE`+`0xEF` on the
+controller → `0x95` wireless reboot. No `0xAD` is needed: the key is written to both sides and the
+controller reconnects on the puck's `E1` beacon for that UUID pair.
+
+Caveats the panel handles or warns about:
+
+- Chrome grants one `HIDDevice` per interface in enumeration order; the panel treats that order as the slot
+  order and — when the same OpenPuck is also connected over WebUSB — reconciles it against the `0x09` bond
+  export (§10.1, ground truth). The official puck's vendor-only "control" interface also answers `0xA3`
+  (with zeros), so slot interfaces are identified by carrying the *full* puck descriptor (mouse + keyboard +
+  vendor collections), not just the vendor one.
+- Wireless reads are slower (RF round trip + the rid-1 stall/retry dance) and need the controller's link up;
+  the controller must be in a mode where the puck relays to it (Steam mode).
+- The puck must be in Steam mode for its slot interfaces to exist (back-4 + A); macOS needs Chrome under
+  *Input Monitoring* because the descriptors include a keyboard.
+- Unpairing clears one side only — the record on the other device survives until it is cleared there too.
 
 ## 11. Timing notes
 

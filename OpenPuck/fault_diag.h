@@ -42,7 +42,7 @@ void faultDiagArmIntentionalReset();
 // markers and from 0 during normal SREQ). If loop() wedges, the ~8s watchdog fires; GPREGRET2 survives that
 // reset, so the next boot can report WHICH loop stage was stuck -- the missing piece for the clone hangs.
 // Stage indices match the OPK_LOG timing order: 0 webusb,1 ctrl.task,2 serial,3 rfdiag,4 rflink,5 haptic,
-// 6 led,7 usbmount,8 usbtx.
+// 6 led,7 usbmount,8 usbtx,9 blecon.
 void faultDiagSetStage(uint8_t stage);
 // The stage loop() was in when the last WATCHDOG/LOCKUP reset fired (0xFF = last boot wasn't a hang, or the
 // breadcrumb didn't survive -- some clone bootloaders clear GPREGRET2). String form for the panel/console.

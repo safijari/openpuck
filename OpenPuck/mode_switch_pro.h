@@ -12,6 +12,10 @@ class SwitchProController : public IController {
     public:
 	void begin() override;
 	void task() override;
+	// Owns NRF_RADIO only while a BLE console-wake excursion is running
+	// (jc2_wake): loop() then skips the ESB tasks, and the Steam Controller
+	// re-acquires on its own when the radio comes home.
+	bool pollRadioCoex() override;
 	bool dynamicMount() const override
 	{
 		return true;

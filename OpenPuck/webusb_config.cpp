@@ -11,6 +11,9 @@
 #include "build_info.h"
 #include "fault_diag.h"
 #include "fw_update.h"
+#include "mode_joycon2_ble.h"
+#include "jc2_wake.h"
+#include "ble_console.h"
 #include "usb_tx.h"
 #include "usb_mount.h" // modeSwitchReboot()
 #include "xinput_auth.h"
@@ -117,11 +120,15 @@ static bool boardCommand(uint8_t op)
 //                [v21: p[53] rumble strength as PERCENT/2 (field 22, revived); p[195] rumble style
 //                 (field 39, RUMBLE_STYLE_* in haptics.h)]
 //                [v22: p[196] RF recovery status/journal transport capability marker (0x52)]
-//                [XS build: p[197] SeriousPuck XS capability marker (0x58): opcodes 0x26..0x28, 0xAE]
+//                [v24: p[197] Switch BLE console-wake registered flag (jc2_wake); p[198] wake excursion
+//                 state (Jc2WakeState: 0 idle, 1 advertising, 2 unlocking, 3 registering, 4 teardown);
+//                 p[199] wake enable (g_swWakeEn)]
+//                [v25: p[200] BLE config console flags (BLECON_ST_*); p[201] its connection interval, ms]
+//                [XS build: p[202] SeriousPuck XS capability marker (0x58): opcodes 0x26..0x28, 0xAE]
 #if SERIOUSPUCK
-#define WB_PAYLEN 196
+#define WB_PAYLEN 201
 #else
-#define WB_PAYLEN 195
+#define WB_PAYLEN 200
 #endif
 // The blob send is drop-on-full (never blocks loop), so the vendor TX FIFO MUST be able to hold a whole blob
 // -- otherwise tud_vendor_write_available() never reaches the frame size and EVERY frame is dropped (blank
@@ -130,20 +137,13 @@ static bool boardCommand(uint8_t op)
 static_assert(CFG_TUD_VENDOR_TX_BUFSIZE >= 2 + WB_PAYLEN,
 	      "CFG_TUD_VENDOR_TX_BUFSIZE too small to hold a WebUSB blob in one "
 	      "write -- build via `make build` (sets 256), or raise the flag.");
-static void webusbSendBlob()
+static void webusbBuildBlob(uint8_t *p)
 {
-	if (!usb_web.connected())
-		return;
 	// "connected" = the most recent poll cycle's slot had a fresh F-reply (matches what the firmware
 	// presents to Steam on 0x79). The blob is sent on the panel's poll, so the slot + up flag change
 	// every ~250ms in normal use.
 	int cs = (g_curSlot >= 0 && g_curSlot < NSLOT) ? g_curSlot : 0;
 	bool up = (g_curSlot >= 0 && (millis() - g_connReplyMs[cs]) < 300);
-	// STATIC, not stack: this runs on the usbd task, whose 800B stack (hardcoded USBD_STACK_SZ in the
-	// Adafruit core, not growable from the sketch) is the prime overflow suspect behind the issue-72
-	// watchdog hangs (hang boots report usbd stack free = 0). A 178B frame on that stack was the single
-	// biggest consumer. Single-writer (SOF drain only), so a static buffer is race-free.
-	static uint8_t p[2 + WB_PAYLEN];
 	p[0] = 0xA5;
 	p[1] = WB_PAYLEN;
 
@@ -152,6 +152,13 @@ static void webusbSendBlob()
 	// (21 = +rumble style (field 39, blob p[195]) and the REVIVED rumble-strength field 22 at blob p[53], 
 	// now carrying percent/2; 
 	// 22 = +RF recovery capability marker at blob p[196];
+	// 23 = +Switch 2 Joy-Con 2 (mode 14, non-persistent field-102 pair trigger); no new payload bytes --
+	// the version byte IS the advertisement, and the panel hides its Joy-Con 2 UI below 23;
+	// 25 = +BLE config console (ble_console: blob p[200] flags, p[201]
+	// interval; field 105 enable); the panel hides its BLE UI below 25;
+	// 24 = +Switch BLE console wake (jc2_wake: blob p[197] registered,
+	// p[198] state, p[199] enable; fields 103 wake control + 104 enable); the
+	// panel hides its wake UI below 24;
 	// 20 = +per-type trackpad->stick mapping (fields 80..87, blob p[187..194]); 
 	// 19 = +Switch Pro legacy-gyro select (field 38, blob p[186]); the Switch report-rate and
 	// gyro-scale settings (fields 23/24, blob p[54..55]) are GONE -- those bytes read 0; 
@@ -171,7 +178,7 @@ static void webusbSendBlob()
 	// 7 = +raw accel; 
 	// 6 = +swPro120/gyroScale)
 	// clang-format on
-	p[2] = 22;
+	p[2] = 25;
 	p[3] = g_usbMode;
 	p[4] = (uint8_t)g_mDiv;
 	p[5] = (uint8_t)g_mFric;
@@ -357,9 +364,34 @@ static void webusbSendBlob()
 	// v22: append-only RF recovery transport capability. p[181] remains the
 	// upstream Steam Machine toggle; older RF builds used that byte for 0x52.
 	p[196] = 0x52;
+	// v24: Switch BLE console wake. All are plain RAM reads (the registered
+	// flag is a cache jc2WakePoll refreshes in loop context; mode 14's armed
+	// flag is its own device field) -- this runs on the usbd task, whose
+	// stack is the hang suspect above.
+	p[197] = jc2WakeRegistered() ? 1 : 0;
+	p[198] = (uint8_t)(g_usbMode == MODE_SW_JC2 && jc2ModeWakeArmed() ?
+				   JC2_WAKE_ARMED :
+				   jc2WakeState());
+	p[199] = g_swWakeEn ? 1 : 0;
+	// v25: BLE config console (ble_console.h): BLECON_ST_* flags, then the
+	// link's connection interval in ms (0 = no browser connected).
+	p[200] = bleConsoleStatus();
+	p[201] = bleConsoleIntervalMs();
 #if SERIOUSPUCK
-	p[197] = 0x58;
+	p[202] = 0x58;
 #endif
+}
+
+static void webusbSendBlob()
+{
+	if (!usb_web.connected())
+		return;
+	// STATIC, not stack: this runs on the usbd task, whose 800B stack (hardcoded USBD_STACK_SZ in the
+	// Adafruit core, not growable from the sketch) is the prime overflow suspect behind the issue-72
+	// watchdog hangs (hang boots report usbd stack free = 0). A 178B frame on that stack was the single
+	// biggest consumer. Single-writer (SOF drain only), so a static buffer is race-free.
+	static uint8_t p[2 + WB_PAYLEN];
+	webusbBuildBlob(p);
 	// CRITICAL: usb_web.write() SPINS (`while (remain && _connected) yield();`) until the IN FIFO drains or the
 	// panel disconnects. If the panel holds the WebUSB interface open but stops reading its IN endpoint -- a
 	// backgrounded tab, or the host briefly not servicing transferIn under load -- the FIFO never empties and
@@ -382,12 +414,8 @@ static void webusbSendBlob()
 // reconnect (rf_link.cpp) -- so the 24-byte record is the whole portable identity. 98+2 < transferIn(128) and
 // < CFG_TUD_VENDOR_TX_BUFSIZE (256), so it sends whole in one drop-on-full write like the status blob.
 #define WB_BOND_PAYLEN (2 + NSLOT * 24)
-static void webusbSendBondExport()
+static void webusbBuildBondExport(uint8_t *p)
 {
-	if (!usb_web.connected())
-		return;
-	// static for the same reason as the status blob: keep the 100B frame off the 800B usbd-task stack.
-	static uint8_t p[2 + WB_BOND_PAYLEN];
 	p[0] = 0xA7;
 	p[1] = WB_BOND_PAYLEN;
 	p[2] = 1; // format version
@@ -398,6 +426,15 @@ static void webusbSendBondExport()
 		memcpy(&p[4 + s * 24], g_slot[s].rec, 24);
 	}
 	p[3] = mask;
+}
+
+static void webusbSendBondExport()
+{
+	if (!usb_web.connected())
+		return;
+	// static for the same reason as the status blob: keep the 100B frame off the 800B usbd-task stack.
+	static uint8_t p[2 + WB_BOND_PAYLEN];
+	webusbBuildBondExport(p);
 	// Same anti-hang rule as the status blob: drop the frame if the FIFO can't take it whole, never spin.
 	if (tud_vendor_write_available() >= sizeof p) {
 		usb_web.write(p, sizeof p);
@@ -416,6 +453,37 @@ static void webusbSendBondExport()
 // The panel sends 0x10 with buf[1]=1 to (re)start (emits the header + rewinds the cursor), then 0x10 buf[1]=0
 // repeatedly; each call streams a budgeted chunk and the final call appends the end frame.
 #define WB_FLIGHT_HDR 29
+
+// ---- carriers ---------------------------------------------------------------
+// The panel reaches this protocol over WebUSB or over the BLE console
+// (ble_console.h), possibly both at once. Commands are parsed per carrier and
+// every reply returns on the carrier that asked. s_car names the carrier whose
+// command is executing; it is loop-context state, so the usbd-task senders
+// (status blob, bond export, RF status, fwup ack, wedge reporter) never read it
+// and stay USB-only -- BLE has its own loop-context drain for those frames.
+enum { CAR_USB, CAR_BLE };
+static uint8_t s_car = CAR_USB;
+
+static bool panelUp()
+{
+	return s_car == CAR_BLE ? bleConsoleUp() : usb_web.connected();
+}
+
+static uint32_t panelRoom()
+{
+	return s_car == CAR_BLE ? bleConsoleRoom() :
+				  tud_vendor_write_available();
+}
+
+static void panelWrite(const uint8_t *f, uint16_t len)
+{
+	if (s_car == CAR_BLE) {
+		(void)bleConsoleWrite(f, len);
+		return;
+	}
+	usb_web.write(f, len);
+	usb_web.flush();
+}
 // RAII boost: these drains run from loop() and push many usb_web.write()s per call -- each enters TinyUSB's
 // dcd DMA claim window (the issue-72 livelock; see usb_tx.cpp), so the whole burst runs boosted.
 struct TxBoostScope {
@@ -430,12 +498,12 @@ struct TxBoostScope {
 };
 static void webusbDrainFlight(bool restart)
 {
-	if (!usb_web.connected())
+	if (!panelUp())
 		return;
 	TxBoostScope boost;
 	if (restart) {
 		faultDiagFlightDrainReset();
-		if (tud_vendor_write_available() >= 2 + WB_FLIGHT_HDR) {
+		if (panelRoom() >= 2 + WB_FLIGHT_HDR) {
 			struct FaultFlightVitals v;
 			bool have = faultDiagFlightVitals(&v);
 			if (!have)
@@ -474,8 +542,7 @@ static void webusbDrainFlight(bool restart)
 			f[28] = (uint8_t)(v.ringFault >> 8);
 			f[29] = (uint8_t)0; // reserved / pad to header len
 			f[30] = (uint8_t)0;
-			usb_web.write(f, sizeof f);
-			usb_web.flush();
+			panelWrite(f, sizeof f);
 		}
 	}
 	uint32_t dt = 0;
@@ -484,7 +551,7 @@ static void webusbDrainFlight(bool restart)
 	uint16_t budget = 64;
 	bool done = false;
 	while (budget--) {
-		if (tud_vendor_write_available() < 2 + 9)
+		if (panelRoom() < 2 + 9)
 			break; // FIFO full -> resume on the panel's next 0x10 poll
 		if (!faultDiagFlightPull(&dt, &evt, &stage, &arg)) {
 			done = true;
@@ -502,13 +569,11 @@ static void webusbDrainFlight(bool restart)
 		f[8] = stage;
 		f[9] = (uint8_t)arg;
 		f[10] = (uint8_t)(arg >> 8);
-		usb_web.write(f, sizeof f);
-		usb_web.flush();
+		panelWrite(f, sizeof f);
 	}
-	if (done && tud_vendor_write_available() >= 3) {
+	if (done && panelRoom() >= 3) {
 		uint8_t e[3] = { 0xA8, 1, 0 };
-		usb_web.write(e, 3);
-		usb_web.flush();
+		panelWrite(e, 3);
 	}
 }
 
@@ -516,22 +581,18 @@ static void webusbDrainFlight(bool restart)
 // one. Keeps every usb_web write/flush off the loop task so it can't block on the device event queue.
 static volatile bool g_rfStatusRequest = false;
 
-static bool webusbSendRfStatus()
+// Append-only trailers after the counted channel rows preserve the v1
+// header/row offsets: 4 bytes legacy handoff telemetry + 7 bytes journal-
+// builder status + 1 byte ambient-survey progress + 5 bytes automatic-
+// handoff admission/retry diagnostics + 3 bytes ambient-survey retry/failure
+// diagnostics + 8 bytes full-width handoff elapsed time.
+#define WB_RFSTAT_LEN \
+	(2 + 13 + RF_RECOVERY_STATUS_CHANNELS * 9 + 4 + 7 + 1 + 5 + 3 + 8)
+static void webusbBuildRfStatus(const RfRecoveryStatus &status, uint8_t *f)
 {
-	if (!usb_web.connected())
-		return false;
-	static RfRecoveryStatus status;
-	rfRecoveryStatusSnapshot(&status);
-	// Append-only trailers after the counted channel rows preserve the v1
-	// header/row offsets: 4 bytes legacy handoff telemetry + 7 bytes journal-
-	// builder status + 1 byte ambient-survey progress + 5 bytes automatic-
-	// handoff admission/retry diagnostics + 3 bytes ambient-survey retry/failure
-	// diagnostics + 8 bytes full-width handoff elapsed time.
-	static uint8_t f[2 + 13 + RF_RECOVERY_STATUS_CHANNELS * 9 + 4 + 7 + 1 +
-			 5 + 3 + 8];
 	uint8_t *q = f + 2;
 	f[0] = 0xAD;
-	f[1] = (uint8_t)(sizeof f - 2u);
+	f[1] = (uint8_t)(WB_RFSTAT_LEN - 2u);
 	*q++ = status.version;
 	*q++ = status.flags;
 	*q++ = status.currentChannel;
@@ -583,6 +644,16 @@ static bool webusbSendRfStatus()
 	*q++ = status.ambientSurveyFailureChannel;
 	for (uint8_t shift = 0; shift < 64u; shift += 8u)
 		*q++ = (uint8_t)(status.handoffElapsedMs >> shift);
+}
+
+static bool webusbSendRfStatus()
+{
+	if (!usb_web.connected())
+		return false;
+	static RfRecoveryStatus status;
+	static uint8_t f[WB_RFSTAT_LEN];
+	rfRecoveryStatusSnapshot(&status);
+	webusbBuildRfStatus(status, f);
 	if (tud_vendor_write_available() < sizeof f)
 		return false;
 	usb_web.write(f, sizeof f);
@@ -596,7 +667,7 @@ static bool webusbSendRfStatus()
 //   [badFrames u32][rxBytes u32][uartErrors u32][errorSrc][decoderBad u32][lost u32][ringOverruns u32]
 //   [pinProbe] (SP_PROBE_*)[bridge link revision][nRF link revision][app base >> 12]
 //   [gx gy gz s16][imu timestamp u32][gyro gate flags], the raw gyro of the active
-//   controller so the panel's gyro tester can replay mode 14's mapper.
+//   controller so the panel's gyro tester can replay mode 15's mapper.
 //   The app base tells the panel which UF2 images this board can take (0x27000 on an S140 7.x
 //   bootloader). 0x28 with command 0x80 re-runs the probe on the nRF instead of
 //   reaching the bridge.
@@ -776,7 +847,7 @@ static uint32_t webusbLizardMaskToLegacy(uint64_t m)
 
 static void webusbSendLizard()
 {
-	if (!usb_web.connected())
+	if (!panelUp())
 		return;
 	uint8_t count = g_lizardMap.count;
 	if (count > LZ_MAX_BINDINGS)
@@ -804,13 +875,12 @@ static void webusbSendLizard()
 		q[14] = (uint8_t)(hold >> 16);
 		q[15] = (uint8_t)(hold >> 24);
 	}
-	usb_web.write(f, (uint16_t)(2 + count * 16));
-	usb_web.flush();
+	panelWrite(f, (uint16_t)(2 + count * 16));
 }
 
 static void webusbSendLizardV2()
 {
-	if (!usb_web.connected())
+	if (!panelUp())
 		return;
 	uint8_t count = g_lizardMap.count;
 	if (count > LZ_MAX_BINDINGS)
@@ -829,8 +899,7 @@ static void webusbSendLizardV2()
 			q[16 + k] = (uint8_t)(b.holdMask >> (k * 8));
 		}
 	}
-	usb_web.write(f, (uint16_t)(2 + count * 24));
-	usb_web.flush();
+	panelWrite(f, (uint16_t)(2 + count * 24));
 }
 #if OPK_LOG
 // Stream the capture ring (haptics / relayed host commands) to the panel as 0xA6 frames. Frame formats:
@@ -854,21 +923,19 @@ static void webusbCapFrame(uint32_t ms, uint8_t slot, uint8_t rid, uint8_t nb,
 	f[8] = rid;
 	f[9] = nb;
 	memcpy(f + 10, b, nb);
-	usb_web.write(f, (uint16_t)(2 + L));
-	usb_web.flush();
+	panelWrite(f, (uint16_t)(2 + L));
 }
 static void webusbCapEnd()
 {
 	uint8_t e[3] = { 0xA6, 1, 0 };
-	usb_web.write(e, 3);
-	usb_web.flush();
+	panelWrite(e, 3);
 }
 // 0x06: drain entries since the last drain (or since the 0x05 start/rewind). The panel polls this on a
 // timer and accumulates, so a dump-from-boot of the whole ring streams over many polls without blocking the
 // loop. A per-call budget bounds how long one poll spends here.
 static void webusbDrainCapture()
 {
-	if (!usb_web.connected())
+	if (!panelUp())
 		return;
 	TxBoostScope
 		boost; // capture streams at flood rate through the same dcd DMA window
@@ -878,25 +945,105 @@ static void webusbDrainCapture()
 	// Same anti-hang rule as the blob: webusbCapFrame's usb_web.write() spins until the FIFO drains, so stop
 	// pulling the moment the FIFO can't hold a max-size frame (2+9+16=27 B) -- the panel resumes the drain on
 	// its next 0x06 poll. Never let a backed-up panel hang loop() here.
-	while (budget-- && tud_vendor_write_available() >= 27 &&
+	while (budget-- && panelRoom() >= 27 &&
 	       hapLogPull(&ms, &slot, &rid, &nb, b))
 		webusbCapFrame(ms, slot, rid, nb, b);
-	if (tud_vendor_write_available() >= 3)
+	if (panelRoom() >= 3)
 		webusbCapEnd();
 }
 #endif // OPK_LOG
-void webusbPoll()
+#define PANEL_REQ_BLOB 0x01u
+#define PANEL_REQ_BOND 0x02u
+#define PANEL_REQ_RFSTAT 0x04u
+static uint8_t s_bleReq;
+
+// Schedule a deferred reply frame on the carrier that asked for it.
+static void panelRequest(uint8_t what)
 {
-	// 160 B holds the largest command: a firmware-update data chunk 0x21 = [op][off u32][len][<=128 data]
-	// = 134 B (spans USB-FS packets; the byte-wise accumulation below reassembles it). Next-largest are the
-	// 0x0D bond-slot write (27 B) and the 0x12 lizard set-binding (18 B); everything else is <= 9 B.
-	static uint8_t buf[160];
-	static uint8_t n = 0;
-	while (usb_web.available()) {
-		int c = usb_web.read();
-		if (c < 0)
-			break;
-		if (n < sizeof buf)
+	if (s_car == CAR_BLE) {
+		s_bleReq |= what;
+		return;
+	}
+	if (what & PANEL_REQ_BLOB)
+		g_blobRequest = true;
+	if (what & PANEL_REQ_BOND)
+		g_bondExportRequest = true;
+	if (what & PANEL_REQ_RFSTAT)
+		g_rfStatusRequest = true;
+}
+
+// Commands refused over BLE: each ends with the puck needing a cable (erased
+// settings turn the BLE console itself off; DFU and a full wipe leave no
+// firmware to talk to), and a firmware image is ~300 KB over a link that
+// carries a few KB/s.
+static bool panelBleRefuses(uint8_t op)
+{
+	return op == 0x0A || op == 0x0B || op == 0x0C ||
+	       (op >= 0x20 && op <= 0x25)
+#if SERIOUSPUCK
+	       // the XS reply (0xAE) is written to USB only
+	       || (op >= 0x26 && op <= 0x28)
+#endif
+		;
+}
+
+// BLE counterpart of webusbSofDrain. Unlike USB's drop-on-full, a frame that
+// does not fit stays pending: the BLE panel is strict request/response, and a
+// dropped reply would cost it a full read timeout.
+static void panelBleDrain()
+{
+	if (!bleConsoleUp()) {
+		s_bleReq = 0;
+		return;
+	}
+	if (s_bleReq & PANEL_REQ_BLOB) {
+		static uint8_t p[2 + WB_PAYLEN];
+
+		webusbBuildBlob(p);
+		if (bleConsoleWrite(p, sizeof p))
+			s_bleReq &= (uint8_t)~PANEL_REQ_BLOB;
+	}
+	if (s_bleReq & PANEL_REQ_BOND) {
+		static uint8_t p[2 + WB_BOND_PAYLEN];
+
+		webusbBuildBondExport(p);
+		if (bleConsoleWrite(p, sizeof p))
+			s_bleReq &= (uint8_t)~PANEL_REQ_BOND;
+	}
+	if (s_bleReq & PANEL_REQ_RFSTAT) {
+		static RfRecoveryStatus status;
+		static uint8_t f[WB_RFSTAT_LEN];
+
+		rfRecoveryStatusSnapshot(&status);
+		webusbBuildRfStatus(status, f);
+		if (bleConsoleWrite(f, sizeof f))
+			s_bleReq &= (uint8_t)~PANEL_REQ_RFSTAT;
+	}
+}
+
+// 160 B holds the largest command: a firmware-update data chunk 0x21 = [op][off u32][len][<=128 data]
+// = 134 B (spans USB-FS packets; the byte-wise accumulation below reassembles it). Next-largest are the
+// 0x0D bond-slot write (27 B) and the 0x12 lizard set-binding (18 B); everything else is <= 9 B.
+struct PanelRx {
+	uint8_t buf[160];
+	uint8_t n;
+};
+
+static int panelNextUsb()
+{
+	return usb_web.available() ? usb_web.read() : -1;
+}
+
+// One parser state per carrier, so a command half-received on one is never
+// spliced with bytes arriving on the other.
+static void panelPump(PanelRx &rx, int (*next)())
+{
+	uint8_t *const buf = rx.buf;
+	uint8_t &n = rx.n;
+	int c;
+
+	while ((c = next()) >= 0) {
+		if (n < sizeof rx.buf)
 			buf[n++] = (uint8_t)c;
 		// process complete commands from the front of buf
 		for (;;) {
@@ -951,18 +1098,23 @@ void webusbPoll()
 #endif
 			if (n < need)
 				break; // wait for more bytes
+			if (s_car == CAR_BLE && panelBleRefuses(op)) {
+				memmove(buf, buf + need, n - need);
+				n -= need;
+				continue;
+			}
 			if (boardCommand(op)) {
 				memmove(buf, buf + need, n - need);
 				n -= need;
 				continue;
 			}
 			if (op == 0x01) {
-				g_blobRequest =
-					true; // sent from the usbd task (webusbSofDrain)
+				panelRequest(
+					PANEL_REQ_BLOB); // sent from the usbd task (webusbSofDrain)
 			}
 			// 0x09: export all bond slots (clone backup). One 0xA7 frame, sent from the usbd task.
 			else if (op == 0x09) {
-				g_bondExportRequest = true;
+				panelRequest(PANEL_REQ_BOND);
 			}
 			// 0x0F: stability test on/off. Puck->controller haptics do NOT reset the controller's own
 			// user-input idle auto-off (we already poll it every 4ms without keeping it awake), so instead
@@ -1069,7 +1221,7 @@ void webusbPoll()
 						g_slot[slot].used = false;
 					}
 				}
-				g_blobRequest = true; // ack
+				panelRequest(PANEL_REQ_BLOB); // ack
 
 				// 0x0E: commit an import -- persist the bond slots written by 0x0D, optionally apply a USB
 				// mode ([0x0E][mode]; 0xFF = leave unchanged), then reboot so the RF session addresses
@@ -1246,7 +1398,7 @@ void webusbPoll()
 							applyActiveType();
 					}
 					saveCfg();
-					g_blobRequest = true;
+					panelRequest(PANEL_REQ_BLOB);
 					memmove(buf, buf + need, n - need);
 					n -= need;
 					continue;
@@ -1332,6 +1484,7 @@ void webusbPoll()
 				// reboot once WITH the CDC serial console (puck mode), then auto-revert
 				case 20:
 					armDebugCdcNextBoot();
+					bleConsoleGoodbye();
 					usb_web.flush();
 					delay(40);
 					faultDiagArmIntentionalReset();
@@ -1405,17 +1558,17 @@ void webusbPoll()
 				// RF recovery controls reuse the field setter without its generic
 				// persistence path. Field 100 persists only the selected startup channel.
 				case 97:
-					g_rfStatusRequest = true;
+					panelRequest(PANEL_REQ_RFSTAT);
 					persist = false;
 					break;
 				case 98:
 					(void)rfRecoveryRequestAmbientSurvey();
-					g_rfStatusRequest = true;
+					panelRequest(PANEL_REQ_RFSTAT);
 					persist = false;
 					break;
 				case 99:
 					(void)rfRecoveryRequestHop(v);
-					g_rfStatusRequest = true;
+					panelRequest(PANEL_REQ_RFSTAT);
 					persist = false;
 					break;
 				case 101:
@@ -1423,7 +1576,7 @@ void webusbPoll()
 						(void)rfRecoveryRequestJournalBuilder();
 					else
 						rfRecoveryCancelJournalBuilder();
-					g_rfStatusRequest = true;
+					panelRequest(PANEL_REQ_RFSTAT);
 					persist = false;
 					break;
 				case 100: {
@@ -1438,7 +1591,7 @@ void webusbPoll()
 							v);
 						break;
 					}
-					g_rfStatusRequest = true;
+					panelRequest(PANEL_REQ_RFSTAT);
 					persist = false;
 					break;
 				}
@@ -1447,17 +1600,53 @@ void webusbPoll()
 				case 29:
 					g_isMachineInternal = v ? 0xEE : 0;
 					break;
+
+				// Joy-Con 2 BLE pairing & L+R grip-binding triggers.
+				case 102:
+					if (v == 1u) {
+						jc2TriggerPairing(true);
+						jc2PulseGripLR(3000u);
+					} else if (v == 2u) {
+						jc2PulseGripLR(2500u);
+					}
+					persist = false;
+					break;
+
+				// Switch BLE console wake (jc2_wake): 1 = registration
+				// excursion (Change Grip/Order), 2 = wake now. Mode-gated
+				// inside -- the excursion borrows NRF_RADIO, which only
+				// Switch Pro's pollRadioCoex hands over.
+				case 103:
+					if (v == 1u)
+						jc2WakeRegisterStart(millis());
+					else if (v == 2u)
+						jc2WakeRequest(millis());
+					persist = false;
+					break;
+
+				// Console-wake enable toggle; persisted in the Cfg tail.
+				case 104:
+					g_swWakeEn = v ? 1 : 0;
+					break;
+
+				// BLE config console enable (ble_console.h); it
+				// persists itself. Turning it off over BLE drops
+				// the link this command arrived on.
+				case 105:
+					bleConsoleSetEnable(v != 0);
+					persist = false;
+					break;
 				}
 				if (persist)
 					saveCfg();
 				if (!rfStatusOnly)
-					g_blobRequest = true;
+					panelRequest(PANEL_REQ_BLOB);
 			} else if (op == 0x03) {
 				uint8_t m = buf[1];
 				if (modeValid(m) && !USBDevice.suspended()) {
 					// best-effort status to the panel before the reboot; the SOF drain
 					// sends it during the flush below (no blocking flush on loop()).
-					g_blobRequest = true;
+					panelRequest(PANEL_REQ_BLOB);
 					usb_web.flush();
 					// clean detach + reboot (releases held input on the outgoing device)
 					modeSwitchReboot(m);
@@ -1467,4 +1656,25 @@ void webusbPoll()
 			n -= need;
 		}
 	}
+}
+
+void webusbPoll()
+{
+	static PanelRx rxUsb, rxBle;
+	static uint8_t bleEpoch;
+
+	s_car = CAR_USB;
+	panelPump(rxUsb, panelNextUsb);
+
+	// A new BLE link is a new browser: whatever the last one left half-sent
+	// or still owed is not for this one.
+	if (bleEpoch != bleConsoleEpoch()) {
+		bleEpoch = bleConsoleEpoch();
+		rxBle.n = 0;
+		s_bleReq = 0;
+	}
+	s_car = CAR_BLE;
+	panelPump(rxBle, bleConsoleRead);
+	panelBleDrain();
+	s_car = CAR_USB;
 }

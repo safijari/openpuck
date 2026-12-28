@@ -1,8 +1,8 @@
-# Xbox Series mode (mode 14) — auth pad
+# Xbox Series mode (mode 15) — auth pad
 
 An Xbox One / Series console accepts a wired controller only after it
 authenticates. The keys for that are inside Microsoft's controllers, so
-firmware can't answer on its own. Mode 14 borrows the answers from a **real
+firmware can't answer on its own. Mode 15 borrows the answers from a **real
 Xbox controller**, using the same raw relay as GP2040-CE's Xbox One mode:
 
 - OpenPuck shows the console a wired Xbox One controller: `0E6F:02A4`, one
@@ -64,10 +64,10 @@ details.
    LED: blinking means the controller was found and is starting, solid means
    it is started (its Xbox button lights up).
 3. In Steam mode, open the WebUSB panel and select **Xbox Series (auth pad)**.
-   Like the other console modes, the panel can't reach the puck in mode 14.
+   Like the other console modes, the panel can't reach the puck in mode 15.
    Back-4 + A returns to Steam mode for one boot. With a paired controller the
-   puck boots into mode 14 by itself.
-4. The XIAO nRF52840's RGB LED shows the mode-14 state:
+   puck boots into mode 15 by itself.
+4. The XIAO nRF52840's RGB LED shows the mode-15 state:
 
    | LED | Meaning |
    |---|---|
@@ -85,9 +85,10 @@ details.
 
 ## Settings (WebUSB panel)
 
-In Steam mode the panel shows a **SeriousPuck XS** card when the XS image is
-running. The settings are saved on the puck (`/xs.bin`) one second after the
-last change. Mode 14 applies them as soon as it starts.
+In Steam mode, over USB, the panel adds an **Xbox Series** page when the XS
+image is running (the previous panel, `legacy.html`, shows a **SeriousPuck XS**
+card instead). The settings are saved on the puck (`/xs.bin`) one second after the
+last change. Mode 15 applies them as soon as it starts.
 
 - **Gyro → right stick**: when active (off, always, while touching the right
   trackpad, while LT is held), horizontal axis (yaw or roll), sensitivity,
@@ -109,7 +110,7 @@ two USB ports must not be powered at the same time.
 
 ## WebUSB protocol additions
 
-XS firmware appends a capability byte `0x58` at blob offset 197 (JS `p[195]`).
+XS firmware appends a capability byte `0x58` at blob offset 202 (panel payload `p[200]`).
 The panel sends the commands below only after it sees that byte, so a non-XS
 puck is never sent an opcode it doesn't parse.
 
@@ -132,7 +133,7 @@ Each one is answered by `[0xAE][len]` followed by:
   update accepts only images linked for that base;
 - `[gx gy gz s16][imuTimestamp u32][gate]`: the active controller's raw gyro and the gyro gate
   (bit 0 right pad touched, bit 1 LT past the aim threshold). The panel's gyro tester replays the
-  mode-14 mapper on it.
+  mode-15 mapper on it.
 
 The field numbers are `XsField` in `OpenPuck/src/seriouspuck/xs_settings.hpp`.
 

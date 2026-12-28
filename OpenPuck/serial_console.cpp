@@ -7,7 +7,10 @@
 #include "config.h"
 #include "puck_hid.h" // g_cmdCapture (feature-command capture toggle)
 #include "fault_diag.h"
+#include "mode_joycon2_ble.h"
+#include "jc2_wake.h"
 #include "usb_mount.h" // modeSwitchReboot()
+#include "ble_console.h"
 #include <Adafruit_TinyUSB.h>
 #include <Arduino.h>
 #include <stdlib.h>
@@ -35,6 +38,8 @@ void serialConsolePoll()
 				delay(40);
 				faultDiagArmIntentionalReset();
 				NVIC_SystemReset();
+			} else if (jc2HandleConsoleCmd(line)) {
+			} else if (jc2WakeHandleConsoleCmd(line)) {
 			} else if (!strcmp(line, "CD")) {
 				// A/B: content dedup on the Steam input forward (drop reports whose body minus the
 				// free-running counter is unchanged) -- caps delivered rate at the controller's real
@@ -129,6 +134,12 @@ void serialConsolePoll()
 				// re-dump the flight recorder trail captured before the last watchdog hang (also printed
 				// automatically at boot, but CDC may not be attached yet then -- this reprints on demand).
 				faultDiagDumpFlight();
+			} else if (!strncmp(line, "BLECON", 6)) {
+				// "BLECON 0|1" persists the BLE config console
+				// enable; bare "BLECON" just reports.
+				if (line[6] == ' ')
+					bleConsoleSetEnable(line[7] == '1');
+				bleConsolePrintStatus();
 			} else if (!strcmp(line, "VIT")) {
 				// toggle the live per-second CDC vitals line (loop rate / usbd stack / heap / relay trend)
 				g_vitals = !g_vitals;

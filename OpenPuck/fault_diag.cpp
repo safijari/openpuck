@@ -74,7 +74,8 @@ uint32_t faultDiagHangLR()
 #define G2_STAGE_FLAG 0x80u
 static const char *const STAGE_STR[] = { "webusb", "ctrl.task", "serial",
 					 "rfdiag", "rflink",	"haptic",
-					 "led",	   "usbmount",	"usbtx" };
+					 "led",	   "usbmount",	"usbtx",
+					 "blecon" };
 #define STAGE_COUNT ((uint8_t)(sizeof STAGE_STR / sizeof STAGE_STR[0]))
 
 static const char *const REASON_STR[RR_COUNT] = {

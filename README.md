@@ -46,6 +46,24 @@ Similarly you can hold all 4 back buttons and press Y to switch (teehee) over to
 | WebUSB panel → mode 11 | DirectInput (flight/space sims) | Every axis at once, as two DirectInput joysticks |
 | WebUSB panel → mode 12 | SInput (SDL-native) | Sticks + analog triggers + gyro + both trackpads + battery |
 | WebUSB panel → mode 13 | PS5 console (auth adapter) | Real PS5 via a P5General auth adapter on a MAX3421E; extra hardware, see [docs/PS5_AUTH.md](docs/PS5_AUTH.md) |
+| WebUSB panel → mode 14 | Switch 2 Joy-Con 2 (BLE) | Wireless paired Joy-Con 2 (L + R) over BLE 5.0 + trackpad optical mouse (via [libjoycon2](https://github.com/bmmund/libjoycon2)) |
+
+**Switch Pro mode can also wake a sleeping Switch 2** (the USB link alone can't — a sleeping
+console only answers BLE from a controller it has registered). Hold **QAM** (the 3-dot button)
+for half a second: the puck briefly borrows the radio, advertises as its registered Joy-Con 2
+(R) identity with the console's wake byte set, lets the console connect, presses HOME + B to
+clear the lock screen, then hands the radio straight back — the controller goes silent for the
+few seconds it takes and re-acquires on its own. Register once from the web panel (Switch tab →
+**Console wake** → Register console; then open Controllers → Change Grip/Order on the console).
+The bond is shared with Joy-Con 2 mode, so registering in either arms both; a wake that gets no
+answer gives up after 15 s. **Joy-Con 2 mode (14) wakes the same way** — its BLE link is already
+primary, so a held QAM there just arms the wake byte in the mode's own reconnect advert and
+disarms on reconnect or give-up; no radio handover. In both modes: if host-sleep autopower-off
+turned the controller off while the console slept, press Steam once first — the powered-off
+controller turns back on and re-links (the autopower-off fires once per suspend, so the
+returning controller stays on). The mechanism is [pair-raught](https://github.com/Inriconus/pair-raught)'s
+wake macro, run on the same vendored [libjoycon2](https://github.com/bmmund/libjoycon2) stack
+as mode 14.
 
 **DirectInput mode** exists because Steam Input funnels everything through XInput, so only a handful of the
 controller's analog inputs can be live at once — a problem for flight and space sims, which bind axes through
@@ -99,14 +117,20 @@ If you want to use the second slot for OpenPuck, you'll need to first turn the c
 
 Switching slots requires turning the controller off (Steam + Y if steam is running, Steam + Y held for 2 seconds if Steam isn't running or if you're in a different mode, or just hold the Steam button for an eternity until the controller shuts off) and then you hold RB for slot 1 and LB for slot 2 while holding A and Steam to turn the controller back on.
 
+Steam isn't the only way to pair: the web panel's **Pairing & controller management** card pairs a controller to a Valve puck, an OpenPuck, or both with no Steam running at all (see Configuration below).
+
 # Configuration
 A webusb based configuration UI is available [here](https://safijari.github.io/openpuck/). It allows Switching the mode manually and changing the back button mapping for other modes among other things. This will likely only work in Chrome and Edge and needs the pro micro to be connected via USB to the same computer for it to function. Note that it might not work in all modes on all machines but should always work in the Steam Controller mode (which you can revert to with back-4 + A). Note that in some modes the webusb connection might not work. If you're encountering that try going back to the Steam Controller mode and unplugging and replugging the dongle.
 
 Xbox mode deliberately has no WebUSB interface, including for firmware updates. Hold **L4 + R4 + L5 + R5 + A** to return to Steam mode on a PC, configure or update there, then use **back-4 + X** to return to Xbox (unless X has been reassigned). The A recovery chord is fixed; the B/X/Y assignments are configurable. Pair controllers in Steam mode first. Xbox selects the first fresh RF input source and keeps it until disconnect; four stored bonds do not become four Xbox gamepads.
 
+**The panel also works over Bluetooth.** Turn on **Bluetooth access** on the Overview page (once, over USB) and the puck advertises as `OpenPuck XXXX` (the last four characters of its serial); from then on the panel's Bluetooth button reaches it with no cable — from a laptop, or from Chrome on an Android phone — while it stays plugged into a console, dock or TV. That includes modes with no WebUSB interface, such as Xbox. Controllers keep working while you are connected: the puck fits its controller polls between the Bluetooth packets. It is off by default because the link has no pairing or encryption — anyone in radio range can open the panel while it is on. Firmware updates, DFU and factory erase stay USB-only, and it pauses in Joy-Con 2 mode (which uses the Bluetooth radio itself) and for the few seconds of a Switch console wake. `BLECON 0|1` on the debug serial console toggles it too.
+
 If you're running Linux and your browser still shows "disconnected" after selecting the OpenPuck in the device selector, it's probably a permissions issue. Check [this document](./docs/WEBUSB_LINUX.md) for more details.
 
 You can copy configurations between OpenPucks using the export/import card in this webusb UI as well. This allows for some interesting [hotswapping capability](https://www.youtube.com/watch?v=6RnsXVlHAoM) where controllers can switch between pucks without needing to swap slots.
+
+The same page's **Pairing & controller management** card is a no-Steam pairing UI: it pairs a controller to a Valve puck, an OpenPuck, or both over WebHID (the same command channel `scpair.py` uses), then lets you name pairings (names live in the bond record's serial field, so every tool sees them), move a pairing between the controller's two puck slots (slot 1 ⇄ slot 2 — the pair RB/LB picks at power-on), and unpair either side. Controllers are managed over USB, or *wirelessly* through a puck they're already connected to — official puck or OpenPuck alike.
 
 # 3D Printed Cases
 - [jaki-gh](https://github.com/jaki-gh) has contributed a 3D printable housing with OpenPuck written on it alongside a Steam logo. You can find that [here](https://www.thingiverse.com/thing:7371668).
@@ -146,6 +170,7 @@ I have tested this software fairly extensively but I have limited resources. Ple
 - Massive thanks to [u/Careful_Tune4744](https://www.reddit.com/user/Careful_Tune4744/) for latency testing as well as testing and giving feedback on the Switch Pro mode
 - Thanks to Lawstorant from a mutual discord server for constructive criticism of the repo's state
 - Everyone that participated in [issue #17](https://github.com/safijari/openpuck/issues/72) or reported/tested stability issues on various boards
+- [Pair-Raught](https://github.com/Inriconus/pair-raught) for figuring out various details around BLE wake
 
 Xbox authentication includes InvoxiPlayGames' **libxsm3 (LGPL-2.1-or-later)** and **ExCrypt (BSD-3-Clause)**; its USB descriptor layout is adapted from **GP2040-CE (MIT)**. Retain the notices and license texts when redistributing, and satisfy the LGPL source/relinking obligations for statically linked firmware. See [OpenPuck/src/libxsm3/NOTICE.md](OpenPuck/src/libxsm3/NOTICE.md), [OpenPuck/src/libxsm3/LICENSE.txt](OpenPuck/src/libxsm3/LICENSE.txt), the MIT notice in [OpenPuck/xinput_descriptors.h](OpenPuck/xinput_descriptors.h), and [docs/XBOX360.md](docs/XBOX360.md#licensing-and-redistribution).
 
@@ -155,3 +180,5 @@ The SeriousPuck XS build (Xbox One / Series mode, `make xs`) includes GIP protoc
 Everything from discovery of the protocol to writing the arduino sketch and running various automated benchmarks invovled Claude and Codex. This readme is the only organic, single origin, ethically sourced and humanely slaughtered assemblage of words in this project. I have done my level best to review the code and I invite anyone concerned about the stability or security of this project to do the same. I test thoroughly and obsessively as the primary purpose of this project is to bring some much needed QOL to my own use of the Steam Controller.
 
 I want nothing more than for there to be a fully human coded alternative to OpenPuck that's on par with or better in every way. I would love to stop working on OpenPuck. If someone builds an alternative that matches this criteria I would also happily change the name of this project and archive this repo.
+
+A common concern I've seen is "What will happen to OpenPuck when subsidized tokens vanish, how will it be maintained at that point?". An answer to that now exists, as most new work I'm doing on the project is done with a Qwen 4 running on my personal hardware.
