@@ -21,7 +21,6 @@
 #include "config.h"
 #include "haptics.h"
 #include "src/seriouspuck/gip.hpp"
-#include "src/seriouspuck/kbm.hpp"
 #include "src/seriouspuck/mapper.hpp"
 #include "seriouspuck_link.h"
 #include "triton.h"
@@ -44,7 +43,6 @@ static const uint32_t kLedBlue = NRF_GPIO_PIN_MAP(0, 6);
 
 static sp::GipDevice s_gip;
 static sp::Mapper s_mapper;
-static sp::KeyboardMouse s_kbm;
 static sp::XboxState s_state{}; // combined output, read by the IN drain
 static sp::XboxState s_pad{}; // the real controller behind the bridge
 static bool s_padGuide = false;
@@ -342,18 +340,8 @@ static void onBridgePacket(const sp::Packet &p)
 			s_pad = sp::XboxState{};
 			s_padGuide = false;
 		}
-		if (lost & sp::KeyboardMounted)
-			s_kbm.keyboard_lost();
-		if (lost & sp::MouseMounted)
-			s_kbm.mouse_lost();
 		break;
 	}
-	case sp::MessageType::Keyboard:
-		s_kbm.keyboard(p.keyboard);
-		break;
-	case sp::MessageType::Mouse:
-		s_kbm.mouse(p.mouse);
-		break;
 	default:
 		break;
 	}
@@ -509,7 +497,6 @@ void XboneController::task()
 	if (s_cfgGen != xsConfigGeneration()) {
 		s_cfgGen = xsConfigGeneration();
 		s_mapper.set_config(xsConfig().mapper());
-		s_kbm.set_config(xsConfig().kbm());
 		s_gip.set_forward_rumble(xsConfig().rumble_to_pad());
 	}
 
@@ -555,12 +542,11 @@ void XboneController::task()
 		toPad.pop();
 	}
 
-	// output = Steam Controller (mapper) + keyboard/mouse + real controller
+	// output = Steam Controller (mapper) + real controller
 	sp::XboxState pad = s_pad;
 	if (s_padGuide)
 		pad.buttons |= sp::XboxGuide;
-	s_state = sp::combine(
-		sp::combine(s_mapper.map(nowUs), s_kbm.update(nowUs)), pad);
+	s_state = sp::combine(s_mapper.map(nowUs), pad);
 
 	// rumble from the console -> the Steam Controller
 	if (s_gip.rumble_changed()) {

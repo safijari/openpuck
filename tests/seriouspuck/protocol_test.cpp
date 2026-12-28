@@ -65,22 +65,25 @@ void test_roundtrip()
 void test_all_zero_payload()
 {
 	Packet p;
-	p.type = MessageType::Keyboard;
+	p.type = MessageType::HostStatus;
+	p.host.link_revision = 0;
 	const auto bytes = encode_vec(p);
 	Decoder d;
 	Packet q;
 	CHECK(feed(d, bytes, q));
-	CHECK(q.type == MessageType::Keyboard);
-	CHECK_EQ(q.keyboard.modifiers, 0);
-	CHECK_EQ(q.keyboard.keys[5], 0);
+	CHECK(q.type == MessageType::HostStatus);
+	CHECK_EQ(q.host.flags, 0);
+	CHECK_EQ(q.host.pad_pid, 0);
+	CHECK_EQ(q.host.link_revision, 0);
 }
 
 void test_retired_types_rejected()
 {
-	// Types 1..3 (prototype Input / Rumble / Status) are neither sent nor accepted.
+	// Types 1..3 (prototype Input / Rumble / Status) and 19..20 (keyboard / mouse) are neither
+	// sent nor accepted.
 	Packet p;
 	uint8_t buf[kMaxEncodedFrame];
-	for (uint8_t t = 1; t <= 3; t++) {
+	for (uint8_t t : { 1, 2, 3, 19, 20 }) {
 		p.type = static_cast<MessageType>(t);
 		CHECK_EQ(encode(p, buf, sizeof buf), 0u);
 	}
@@ -213,40 +216,15 @@ void test_bridge_messages()
 
 	Packet st;
 	st.type = MessageType::HostStatus;
-	st.host.flags = PadMounted | PadReady | MouseMounted;
+	st.host.flags = PadMounted | PadReady;
 	st.host.pad_vid = 0x045e;
 	st.host.pad_pid = 0x0b12;
 	CHECK(feed(d, encode_vec(st), out));
 	CHECK(out.type == MessageType::HostStatus);
-	CHECK_EQ(out.host.flags, PadMounted | PadReady | MouseMounted);
+	CHECK_EQ(out.host.flags, PadMounted | PadReady);
 	CHECK_EQ(out.host.pad_vid, 0x045e);
 	CHECK_EQ(out.host.pad_pid, 0x0b12);
 	CHECK_EQ(out.host.link_revision, kLinkRevision);
-
-	Packet kb;
-	kb.type = MessageType::Keyboard;
-	kb.keyboard.modifiers = 0x02;
-	kb.keyboard.keys[0] = 0x1a; // W
-	kb.keyboard.keys[5] = 0x2a;
-	CHECK(feed(d, encode_vec(kb), out));
-	CHECK(out.type == MessageType::Keyboard);
-	CHECK_EQ(out.keyboard.modifiers, 0x02);
-	CHECK_EQ(out.keyboard.keys[0], 0x1a);
-	CHECK_EQ(out.keyboard.keys[1], 0);
-	CHECK_EQ(out.keyboard.keys[5], 0x2a);
-
-	Packet m;
-	m.type = MessageType::Mouse;
-	m.mouse.buttons = 0x05;
-	m.mouse.dx = -300;
-	m.mouse.dy = 1200;
-	m.mouse.wheel = -1;
-	CHECK(feed(d, encode_vec(m), out));
-	CHECK(out.type == MessageType::Mouse);
-	CHECK_EQ(out.mouse.buttons, 0x05);
-	CHECK_EQ(out.mouse.dx, -300);
-	CHECK_EQ(out.mouse.dy, 1200);
-	CHECK_EQ(out.mouse.wheel, -1);
 
 	Packet c;
 	c.type = MessageType::Command;

@@ -9,8 +9,8 @@ Xbox controller**, using the same raw relay as GP2040-CE's Xbox One mode:
   vendor interface `FF/47/D0` (GIP).
 - The console's auth packets (GIP command `0x06`) go to the real controller
   unchanged. Its answers and ACKs come back to the console unchanged.
-- Input comes from the Steam Controller (with gyro aim), a USB keyboard and
-  mouse, and the real controller, all combined.
+- Input comes from the Steam Controller (with gyro aim) and the real
+  controller, combined.
 
 The console authenticates once per USB connection: at power-on, after waking
 from sleep, after a replug or mode switch, and after the puck resets. Between
@@ -25,7 +25,7 @@ The nRF52840's single USB controller is a device, and it is already the
 controller the console sees. The real Xbox controller is also a USB device and
 needs a USB **host** to plug into. A Seeed XIAO RP2040 provides one (its native
 USB in host mode, through an OTG adapter). It talks to the nRF over a 1 Mbaud
-UART and also forwards a keyboard and mouse.
+UART.
 
 ## Parts
 
@@ -33,8 +33,8 @@ UART and also forwards a keyboard and mouse.
 - **Seeed XIAO RP2040** running the bridge image.
 - A USB-C OTG adapter (USB-C plug → USB-A socket) for the RP2040.
 - An original Xbox Series X|S or Xbox One controller and its USB cable.
-- Optional: a USB hub for controller + keyboard + mouse. Use a powered hub if
-  the controller doesn't start on an unpowered one.
+- Optional: a powered USB hub, if the controller doesn't start on the
+  RP2040's port alone.
 
 ## Wiring
 
@@ -92,19 +92,14 @@ last change. Mode 14 applies them as soon as it starts.
 - **Gyro → right stick**: when active (off, always, while touching the right
   trackpad, while LT is held), horizontal axis (yaw or roll), sensitivity,
   curve, dead-zone offset, smoothing, axis inversion.
-- **Mouse → right stick**: sensitivity, curve, dead-zone offset, smoothing.
 - **Steam Controller**: trackpads as sticks, the four back paddles (any Xbox
   button), and console rumble on the Xbox controller as well.
-- **Keyboard**: one key per Xbox button, left-stick direction, trigger and the
-  menu-mode toggle. Modifiers (Shift, Ctrl, Alt) can be bound too.
-- **Mouse buttons**: five buttons in normal mode, left and right in menu mode.
 - **Restore defaults**.
 
 The card also shows the bridge state:
 
 - whether the RP2040 answers;
 - the Xbox controller's VID:PID and whether it is started;
-- keyboard and mouse presence;
 - UART bad / lost frames.
 
 **Restart controller** re-runs the controller start-up. **RP2040 →
@@ -134,7 +129,10 @@ Each one is answered by `[0xAE][len]` followed by:
   `kLinkRevision` as reported by the bridge (0 = bridge too old to report it) and as built into
   the nRF. The panel asks for an update of the older side when they differ;
 - `[appBase >> 12]`: `0x27` on an S140 7.x bootloader, `0x26` on S140 6.x. The panel's firmware
-  update accepts only images linked for that base.
+  update accepts only images linked for that base;
+- `[gx gy gz s16][imuTimestamp u32][gate]`: the active controller's raw gyro and the gyro gate
+  (bit 0 right pad touched, bit 1 LT past the aim threshold). The panel's gyro tester replays the
+  mode-14 mapper on it.
 
 The field numbers are `XsField` in `OpenPuck/src/seriouspuck/xs_settings.hpp`.
 
@@ -144,11 +142,9 @@ this mode is proposed upstream.
 
 ## Status / limits
 
-- Builds, host unit tests pass. The auth relay and the keyboard/mouse mapping
-  were tested on an Xbox Series with a GP2040-CE prototype. This OpenPuck
-  integration has not yet been tested on a console.
+- Builds, host unit tests pass. The auth relay was tested on an Xbox Series
+  with a GP2040-CE prototype. This OpenPuck integration has not yet been
+  tested on a console.
 - Only controllers with the Xbox One interface (`FF/47/D0`) are picked up.
   Xbox 360 controllers and third-party pads without Microsoft's auth chip
   can't authenticate.
-- Keyboard and mouse must speak the HID boot protocol. Most do. Some gaming
-  mice expose extra buttons only in report protocol.

@@ -2,24 +2,23 @@
 
 A wired Xbox One / Series controller mode for OpenPuck (`MODE_XBONE`, 14) on a Seeed XIAO
 nRF52840, plus a XIAO RP2040 that answers the console's authentication with a real Xbox
-controller and adds a keyboard and mouse.
+controller.
 
 ```
 Steam Controller ~~2.4 GHz~~> XIAO nRF52840 (OpenPuck) --USB-C--> Xbox console
                                      |  UART 1 Mbaud (D2/D3)
-                              XIAO RP2040 (USB host bridge) --USB-C (OTG)--> original Xbox pad (auth),
-                                                                             keyboard, mouse (via a hub)
+                              XIAO RP2040 (USB host bridge) --USB-C (OTG)--> original Xbox pad (auth)
 ```
 
 - **nRF52840**: the controller the console sees (GIP protocol). Output = Steam Controller (gyro aim,
-  trackpads) + keyboard/mouse + the real pad, combined. Console rumble goes to the Steam Controller.
+  trackpads) + the real pad, combined. Console rumble goes to the Steam Controller.
 - **RP2040**: only a USB host. It starts the original pad so the pad can answer the console's
-  authentication (relayed unchanged over the UART) and forwards a keyboard and mouse.
+  authentication (relayed unchanged over the UART).
 
 The GIP device and host logic follows GP2040-CE's Xbox One driver and its raw auth relay (MIT;
 `xgip_protocol.*` is GP2040-CE's code; licence and attribution in
 [`OpenPuck/src/seriouspuck/NOTICE.md`](../OpenPuck/src/seriouspuck/NOTICE.md)). Status: builds, host tests pass; not tested on a console yet.
-The keyboard/mouse mapping and the auth relay were tested on an Xbox Series with a GP2040-CE prototype.
+The auth relay was tested on an Xbox Series with a GP2040-CE prototype.
 
 ## Files
 
@@ -28,7 +27,7 @@ The keyboard/mouse mapping and the auth relay were tested on an Xbox Series with
 | `OpenPuck/mode_xbone.{h,cpp}` | `MODE_XBONE`: USB identity `0E6F:02A4`, one vendor interface FF/47/D0, input mixing, rumble, MS OS descriptor `XGIP10` (Windows loads its Xbox driver, handy for testing on a PC) |
 | `OpenPuck/xs_config.{h,cpp}` | settings of the mode, persisted in `/xs.bin`, edited over WebUSB (opcodes `0x26..0x28`, reply `0xAE`) |
 | `OpenPuck/seriouspuck_link.{h,cpp}` | UART link to the bridge (UARTE1, EasyDMA ring, TIMER1 + PPI 5 count received bytes) |
-| `OpenPuck/src/seriouspuck/` | portable code shared with the bridge and the tests: UART protocol, Steam Controller mapper, keyboard/mouse mapper, GIP device and host |
+| `OpenPuck/src/seriouspuck/` | portable code shared with the bridge and the tests: UART protocol, Steam Controller mapper, settings, GIP device and host |
 | `SeriousPuck/bridge/` | RP2040 USB host bridge (pico-sdk + TinyUSB) |
 | `tests/seriouspuck/` | host unit tests (`make xs-test`) |
 | `SeriousPuck/nrf52840_s140_v7.ld` | linker script for the XIAO's bootloader (S140 7.3.0, app at 0x27000) |
@@ -63,7 +62,7 @@ User guide: [`docs/XBOX_SERIES.md`](../docs/XBOX_SERIES.md).
 | 4 | 2.54 mm header pins |
 | 1 | USB-C OTG adapter (USB-C plug -> USB-A socket) for the RP2040 |
 | - | original Xbox Series X|S or One controller + its USB cable |
-| optional | USB hub for pad + keyboard + mouse (powered if the pad lacks power) |
+| optional | powered USB hub, if the RP2040 cannot power the pad |
 | recommended | multimeter |
 
 ## Wiring
@@ -95,10 +94,10 @@ two hosts would be joined.
 4. **VBUS check**: only the nRF plugged into a PC, OTG adapter in the RP2040, measure the adapter's
    USB-A VCC (pin 1) to GND (pin 4): about 5 V. Much less or none: use a powered hub on the RP2040.
 5. **Pad test**: plug the pad into the adapter. RP2040 blue LED: blinking = pad found and starting,
-   on = pad started (its Xbox button lights). Short flash every 10 s = only keyboard / mouse.
+   on = pad started (its Xbox button lights).
 6. **Pair** the Steam Controller: with nothing paired the nRF starts in Steam mode; plug only the nRF
    into a PC with Steam and pair as with the original puck.
-7. **Console**: pad (or hub with pad + keyboard + mouse) on the RP2040, nRF52840 USB-C into the
+7. **Console**: pad (directly or through a powered hub) on the RP2040, nRF52840 USB-C into the
    console. Once logged in the pad can be unplugged until the console sleeps. The nRF's RGB LED:
    red blinking = no bridge, red = no started pad, blue = pad ready, green = console authenticated.
 
@@ -108,7 +107,7 @@ starts auth before the pad is ready, the nRF drops off USB for 250 ms so the con
 
 ## Controls
 
-All sources are combined (buttons OR-ed, sticks added, triggers max).
+The Steam Controller and the real pad are combined (buttons OR-ed, sticks added, triggers max).
 
 **Steam Controller**: sticks, ABXY, bumpers, analog triggers, D-pad, stick clicks, Menu / View, Steam
 = Xbox button, touching a trackpad moves that side's stick. Gyro aim on the right stick, by default
@@ -116,20 +115,6 @@ while LT is pressed (yaw, full stick at 360 deg/s, curve 70 %, dead-zone offset 
 70 %). Paddles are unbound by default. All of it is set in the panel.
 
 Lay the controller still for a second after it connects: the gyro finds its zero point first.
-
-**Keyboard and mouse** (defaults, each key and mouse button can be rebound in the panel):
-
-| Key | Xbox | Key | Xbox |
-| --- | --- | --- | --- |
-| W A S D | left stick | Space | A |
-| C | B | E | X |
-| 1 | Y | Q / T | LB / RB |
-| Left Shift | L3 | X | R3 |
-| G / B / 3 / F | D-pad up / down / left / right | Tab / Esc | View / Menu |
-| ` | Xbox button | Backspace | menu mode on/off |
-| mouse | right stick | left / right / middle | RT / LT / RB |
-
-Menu mode: the mouse moves the left stick (menu cursor), left click = A, right click = X.
 
 ## UART protocol
 
@@ -150,13 +135,11 @@ Little endian throughout. Bad frames are dropped and counted (shown in the panel
 | ---: | --- | --- | --- |
 | 16 | `GipToPad` | nRF -> RP2040 | 1..64 bytes, raw GIP packet for the pad (console auth, unchanged) |
 | 17 | `GipFromPad` | RP2040 -> nRF | 1..64 bytes, raw GIP packet from the pad: auth answers and ACKs, input `0x20`, Guide `0x07` |
-| 18 | `HostStatus` | RP2040 -> nRF | `flags:u8, vid:u16, pid:u16, link_revision:u8`; flags: 0 pad mounted, 1 pad started, 2 keyboard, 3 mouse. On change, every second, after `Hello`. Bridges older than `link_revision` send the first 5 bytes (read as revision 0) |
-| 19 | `Keyboard` | RP2040 -> nRF | `modifiers:u8, keys:u8[6]` (HID boot report), on change |
-| 20 | `Mouse` | RP2040 -> nRF | `buttons:u8, dx:i16, dy:i16, wheel:i8` since the previous frame, at most every 1 ms |
+| 18 | `HostStatus` | RP2040 -> nRF | `flags:u8, vid:u16, pid:u16, link_revision:u8`; flags: 0 pad mounted, 1 pad started. On change, every second, after `Hello`. Bridges older than `link_revision` send the first 5 bytes (read as revision 0) |
 | 21 | `Command` | nRF -> RP2040 | `u8`: 1 Hello, 2 reboot to USB bootloader, 3 restart the pad start-up |
 
-Types 1..3 belonged to the earlier GP2040-CE prototype and are rejected. `kLinkRevision`
-(`protocol.hpp`) is raised whenever the meaning of a frame changes; the panel compares the bridge's
+Types 1..3 belonged to the earlier GP2040-CE prototype and 19..20 carried keyboard and mouse
+reports up to link revision 1; all are rejected. `kLinkRevision` (`protocol.hpp`) is raised whenever the meaning of a frame changes; the panel compares the bridge's
 value with the nRF's and names the board to update. The nRF sends `Hello` every second until it hears the bridge and treats it
 as gone after 3 s of silence. The bridge starts the pad itself (descriptor request after 250 ms
 without an announce, power on, LED, rumble on); auth then goes console -> nRF -> `GipToPad` -> pad ->

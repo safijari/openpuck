@@ -19,10 +19,6 @@ struct Writer {
 		u8(static_cast<uint8_t>(v));
 		u8(static_cast<uint8_t>(v >> 8));
 	}
-	void i16(int16_t v)
-	{
-		u16(static_cast<uint16_t>(v));
-	}
 	void u32(uint32_t v)
 	{
 		u16(static_cast<uint16_t>(v));
@@ -42,10 +38,6 @@ struct Reader {
 		const uint16_t lo = u8();
 		return static_cast<uint16_t>(
 			lo | (static_cast<uint16_t>(u8()) << 8));
-	}
-	int16_t i16()
-	{
-		return static_cast<int16_t>(u16());
 	}
 	uint32_t u32()
 	{
@@ -157,16 +149,6 @@ bool read_packet(const uint8_t *data, std::size_t n, Packet &p)
 		p.host.pad_pid = r.u16();
 		p.host.link_revision = len == kHostStatusPayloadSize ? r.u8() :
 								       0;
-	} else if (type == MessageType::Keyboard &&
-		   len == kKeyboardPayloadSize) {
-		p.keyboard.modifiers = r.u8();
-		for (auto &k : p.keyboard.keys)
-			k = r.u8();
-	} else if (type == MessageType::Mouse && len == kMousePayloadSize) {
-		p.mouse.buttons = r.u8();
-		p.mouse.dx = r.i16();
-		p.mouse.dy = r.i16();
-		p.mouse.wheel = static_cast<int8_t>(r.u8());
 	} else if (type == MessageType::Command && len == kCommandPayloadSize) {
 		p.command = static_cast<BridgeCommand>(r.u8());
 	} else {
@@ -203,17 +185,6 @@ std::size_t encode(const Packet &p, uint8_t *out, std::size_t cap)
 		w.u16(p.host.pad_vid);
 		w.u16(p.host.pad_pid);
 		w.u8(p.host.link_revision);
-		break;
-	case MessageType::Keyboard:
-		w.u8(p.keyboard.modifiers);
-		for (uint8_t k : p.keyboard.keys)
-			w.u8(k);
-		break;
-	case MessageType::Mouse:
-		w.u8(p.mouse.buttons);
-		w.i16(p.mouse.dx);
-		w.i16(p.mouse.dy);
-		w.u8(static_cast<uint8_t>(p.mouse.wheel));
 		break;
 	case MessageType::Command:
 		w.u8(static_cast<uint8_t>(p.command));

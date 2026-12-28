@@ -9,37 +9,6 @@ using namespace seriouspuck;
 namespace
 {
 
-// The binding a configuration gives to `key`, or None.
-Binding find(const KbmConfig &c, uint8_t key)
-{
-	for (int i = 0; i < c.key_count; i++)
-		if (c.keys[i].key == key)
-			return c.keys[i].binding;
-	return {};
-}
-
-bool same(const Binding &a, const Binding &b)
-{
-	return a.target == b.target && a.button == b.button;
-}
-
-void test_defaults_match_built_in_layout()
-{
-	const KbmConfig want = KbmConfig::defaults();
-	const KbmConfig got = XsSettings::defaults().kbm();
-	CHECK_EQ(got.key_count, want.key_count);
-	for (int i = 0; i < want.key_count; i++)
-		CHECK(same(find(got, want.keys[i].key), want.keys[i].binding));
-	for (int i = 0; i < 5; i++)
-		CHECK(same(got.mouse[i], want.mouse[i]));
-	for (int i = 0; i < 2; i++)
-		CHECK(same(got.menu_mouse[i], want.menu_mouse[i]));
-	CHECK_EQ(got.mouse_sensitivity, want.mouse_sensitivity);
-	CHECK_EQ(got.mouse_curve, want.mouse_curve);
-	CHECK_EQ(got.mouse_deadzone, want.mouse_deadzone);
-	CHECK_EQ(got.mouse_smoothing, want.mouse_smoothing);
-}
-
 void test_defaults_match_previous_gyro()
 {
 	const MapperConfig m = XsSettings::defaults().mapper();
@@ -62,34 +31,23 @@ void test_set_clamps_and_rejects()
 	CHECK_EQ(s.v[XsGyroSensitivity], 1);
 	CHECK(s.set(XsGyroMode, 9));
 	CHECK_EQ(s.v[XsGyroMode], 3);
-	CHECK(s.set(XsPaddleL4, ActMenuToggle)); // not a button
+	CHECK(s.set(XsPaddleL4, ActCount)); // not a button
 	CHECK_EQ(s.v[XsPaddleL4], ActGuide);
 	CHECK(!s.set(XsFieldCount, 1));
 
 	std::memset(s.v, 0xFF, sizeof(s.v));
 	s.sanitize();
 	CHECK_EQ(s.v[XsGyroCurve], 200);
-	CHECK_EQ(s.v[XsMouseFirst], ActCount - 1);
-	CHECK_EQ(s.v[XsKeyFirst], 0xE7);
+	CHECK_EQ(s.v[XsRumbleToPad], 1);
+	CHECK_EQ(s.v[XsPaddleR5], ActGuide);
 }
 
 void test_rebinding()
 {
 	XsSettings s = XsSettings::defaults();
-	s.set(xs_key_field(ActA), hid::Enter); // A on Enter
-	s.set(xs_key_field(ActLT), hid::LeftCtrl); // LT on Ctrl
-	s.set(xs_key_field(ActGuide), 0); // no Guide key
-	s.set(XsMouseFirst + 3, ActY); // mouse back = Y
 	s.set(XsPaddleR5, ActDpadDown);
 	s.set(XsPadSticks, 1);
 	s.set(XsGyroInvert, 2);
-
-	const KbmConfig k = s.kbm();
-	CHECK(same(find(k, hid::Enter), { KeyTarget::Button, XboxA }));
-	CHECK(same(find(k, hid::Space), {}));
-	CHECK(same(find(k, hid::LeftCtrl), { KeyTarget::LeftTrigger, 0 }));
-	CHECK(same(find(k, hid::Grave), {}));
-	CHECK(same(k.mouse[3], { KeyTarget::Button, XboxY }));
 
 	const MapperConfig m = s.mapper();
 	CHECK_EQ(m.paddle_r5, (uint32_t)XboxDpadDown);
@@ -101,7 +59,6 @@ void test_rebinding()
 
 int main()
 {
-	test_defaults_match_built_in_layout();
 	test_defaults_match_previous_gyro();
 	test_set_clamps_and_rejects();
 	test_rebinding();

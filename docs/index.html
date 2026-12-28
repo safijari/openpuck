@@ -26,6 +26,11 @@
   .cloneSub{font-size:13px;color:var(--fg);margin:16px 0 6px;padding-top:12px;border-top:1px solid #272d3d}
   #cloneHome .cloneSub{display:none}
   .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:0 0 14px}
+  .card>h2{cursor:pointer;user-select:none}
+  .card>h2::before{content:"\25BE";display:inline-block;width:1.2em;transition:transform .15s}
+  .card.collapsed>h2{margin:0}
+  .card.collapsed>h2::before{transform:rotate(-90deg)}
+  .card.collapsed>:not(h2){display:none !important}
   .row{display:flex;align-items:center;gap:14px;margin:12px 0;flex-wrap:wrap}
   .row label{flex:0 0 150px;color:var(--fg)}
   .row .val{flex:0 0 64px;text-align:right;color:var(--acc);font-variant-numeric:tabular-nums}
@@ -307,7 +312,6 @@
       <div class="statgrid">
         <div class="stat"><div class="k">RP2040 bridge</div><div class="v" id="xsBridge">—</div></div>
         <div class="stat"><div class="k">Xbox controller</div><div class="v" id="xsPad">—</div></div>
-        <div class="stat"><div class="k">Keyboard / mouse</div><div class="v" id="xsKbm">—</div></div>
         <div class="stat"><div class="k">UART bad / lost frames</div><div class="v" id="xsBad">—</div></div>
       </div>
       <div class="note" id="xsUart" style="margin-top:8px;font-variant-numeric:tabular-nums"></div>
@@ -320,14 +324,22 @@
       <p class="note"><strong>RP2040 → bootloader</strong> reboots the bridge into its USB drive (RPI-RP2) so a new <code>seriouspuck-rp2040-bridge.uf2</code> can be copied onto it — plug the RP2040's USB-C into the PC first.</p>
       <h3>Gyro → right stick</h3>
       <div id="xsGyro"></div>
-      <h3>Mouse → right stick</h3>
-      <div id="xsMouse"></div>
+      <h3>Gyro tester</h3>
+      <p class="note" style="margin-top:0">Replays mode 14's gyro mapping on the live controller with the settings above (sliders apply while dragging). Lay the controller still for a second first so it finds its zero point. The camera view turns at <em>Game look speed</em> at full stick — set it close to your game's camera speed; it is only for this preview.</p>
+      <div class="row">
+        <button id="xsGtStart">Start test</button>
+        <label style="flex:0 0 auto">Game look speed</label>
+        <input type="range" id="xsGtLook" min="60" max="540" step="10" value="240">
+        <span class="val" id="xsGtLookV">240°/s</span>
+      </div>
+      <div class="row" style="align-items:flex-start">
+        <canvas id="xsGtStick" width="170" height="170" style="background:#0e1017;border:1px solid #232a3a;border-radius:8px"></canvas>
+        <canvas id="xsGtCurve" width="240" height="170" style="background:#0e1017;border:1px solid #232a3a;border-radius:8px"></canvas>
+        <canvas id="xsGtCam" width="300" height="170" style="background:#0e1017;border:1px solid #232a3a;border-radius:8px"></canvas>
+      </div>
+      <div class="note" id="xsGtInfo" style="font-variant-numeric:tabular-nums">Stopped.</div>
       <h3>Steam Controller</h3>
       <div id="xsMisc"></div>
-      <h3>Keyboard</h3>
-      <div id="xsKeys" class="chord-cols"></div>
-      <h3>Mouse buttons</h3>
-      <div id="xsMbtn" class="chord-cols"></div>
       <div class="row"><button id="xsDefaults">Restore defaults</button></div>
     </div>
 
@@ -1648,19 +1660,14 @@ function setSlider(id,v){ const el=$("#"+id); if(document.activeElement!==el){ e
 // ---- SeriousPuck XS settings (XS build only: blob marker 0x58 at firmware p[197] -> JS p[195]) ----
 // 0x26 [field][value] sets (field 0xFF = restore defaults), 0x27 reads, 0x28 [cmd] sends a bridge command; each answers with 0xAE:
 // [version][count][values...][bridgeAlive][hostFlags][padVid u16][padPid u16][badFrames u32].
-const XS_ACTIONS=["— none —","A","B","X","Y","LB","RB","L3","R3","Menu","View","D-pad up","D-pad down","D-pad left","D-pad right","Guide (Xbox)","Left stick up","Left stick down","Left stick left","Left stick right","LT","RT","Menu mode toggle"];
-const XS_KEY_FIRST=17, XS_MOUSE_FIRST=39, XS_MENU_MOUSE_FIRST=44;
-const XS_KEYS=LZ_KEYS.concat([[0x35,"` ~"],[0x2f,"[ {"],[0x30,"] }"],[0x33,"; :"],[0x34,"' \""],[0x36,", <"],[0x37,". >"],[0x38,"/ ?"],
-  [0xe0,"Left Ctrl"],[0xe1,"Left Shift"],[0xe2,"Left Alt"],[0xe4,"Right Ctrl"],[0xe5,"Right Shift"],[0xe6,"Right Alt"]]);
+const XS_ACTIONS=["— none —","A","B","X","Y","LB","RB","L3","R3","Menu","View","D-pad up","D-pad down","D-pad left","D-pad right","Guide (Xbox)"];
+// Settings table version (xs_settings.hpp kXsSettingsVersion); field numbers below follow it.
+const XS_VERSION=2;
 const XS_SLIDERS=[
   ["xsGyro",2,"Sensitivity",1,100,v=>Math.round(3600/v)+"°/s"],
   ["xsGyro",3,"Curve",20,200,v=>v+"%"],
   ["xsGyro",4,"Dead-zone offset",0,60,v=>v+"%"],
-  ["xsGyro",5,"Smoothing",0,100,v=>v+"%"],
-  ["xsMouse",8,"Sensitivity",1,100,v=>""+v],
-  ["xsMouse",9,"Curve",20,200,v=>v+"%"],
-  ["xsMouse",10,"Dead-zone offset",0,60,v=>v+"%"],
-  ["xsMouse",11,"Smoothing",0,100,v=>v+"%"]];
+  ["xsGyro",5,"Smoothing",0,100,v=>v+"%"]];
 let xsCapable=false, xsBusy=false, xsLast=0, xsVals=null;
 function xsOpts(sel, list){ list.forEach(([v,n])=>{ const o=document.createElement("option"); o.value=v; o.textContent=n; sel.appendChild(o); }); }
 function xsSelectRow(parent, field, label, list){
@@ -1693,14 +1700,9 @@ function xsBuild(){
   const misc=$("#xsMisc");
   xsCheckRow(misc,7,1,"Left pad as left stick");
   xsCheckRow(misc,7,2,"Right pad as right stick");
-  xsCheckRow(misc,12,1,"Console rumble also on the Xbox controller");
-  const btns=XS_ACTIONS.slice(0,16).map((n,i)=>[i,n]);
-  ["L4","L5","R4","R5"].forEach((n,i)=>xsSelectRow(misc,13+i,"Paddle "+n,btns));
-  const keys=$("#xsKeys");
-  for(let a=1;a<XS_ACTIONS.length;a++) xsSelectRow(keys,XS_KEY_FIRST+a-1,XS_ACTIONS[a],XS_KEYS);
-  const acts=XS_ACTIONS.map((n,i)=>[i,n]), mb=$("#xsMbtn");
-  ["Left","Right","Middle","Back","Forward"].forEach((n,i)=>xsSelectRow(mb,XS_MOUSE_FIRST+i,n,acts));
-  ["Left (menu mode)","Right (menu mode)"].forEach((n,i)=>xsSelectRow(mb,XS_MENU_MOUSE_FIRST+i,n,acts));
+  xsCheckRow(misc,8,1,"Console rumble also on the Xbox controller");
+  const btns=XS_ACTIONS.map((n,i)=>[i,n]);
+  ["L4","L5","R4","R5"].forEach((n,i)=>xsSelectRow(misc,9+i,"Paddle "+n,btns));
   $("#xsRefresh").onclick=()=>xsLoad(true);
   $("#xsResetPad").onclick=()=>xsExchange([0x28,3]);
   $("#xsProbe").onclick=()=>xsExchange([0x28,0x80]);
@@ -1712,12 +1714,16 @@ function xsBuild(){
 }
 function xsApply(p){
   const count=p[1], v=p.slice(2,2+count), d=2+count;
-  xsVals=Array.from(v);
-  for(const el of document.querySelectorAll("#xsCard [data-xs]")){
+  // Another table version numbers its fields differently: show nothing, edit nothing.
+  const sameVer=p[0]===XS_VERSION;
+  xsVals=sameVer?Array.from(v):null;
+  if(!sameVer) log("SeriousPuck XS settings v"+p[0]+" on the puck, this panel edits v"+XS_VERSION+": update the nRF firmware");
+  if(sameVer) for(const el of document.querySelectorAll("#xsCard [data-xs]")){
     const f=+el.dataset.xs; if(f>=count||document.activeElement===el) continue;
     if(el.type==="checkbox") el.checked=!!(v[f]&+el.dataset.bit);
     else { el.value=v[f]; const lab=$("#xsV"+f); if(lab) lab.textContent=XS_SLIDERS.find(x=>x[1]===f)[5](v[f]); }
   }
+  if(p.length>d+45) xsGtFeed(p,d+35);
   if(p.length<d+10) return;
   const alive=p[d], fl=p[d+1], vid=p[d+2]|(p[d+3]<<8), pid=p[d+4]|(p[d+5]<<8);
   const bad=(p[d+6]|(p[d+7]<<8)|(p[d+8]<<16)|(p[d+9]<<24))>>>0;
@@ -1727,7 +1733,6 @@ function xsApply(p){
   $("#xsBridge").textContent=!alive?"no answer":
     (revB>=0&&revB!==revN)?`connected — update the ${revB<revN?"RP2040":"nRF"} (link rev ${revB} vs ${revN})`:"connected";
   $("#xsPad").textContent=!alive?"—":(fl&1)?(hex(vid)+":"+hex(pid)+((fl&2)?" ready":" starting")):"none";
-  $("#xsKbm").textContent=!alive?"—":((fl&4)?"keyboard":"no keyboard")+" / "+((fl&8)?"mouse":"no mouse");
   $("#xsBad").textContent=""+bad;
   if(p.length>d+34) APP_BASE=p[d+34]<<12;
   if(p.length>=d+31){
@@ -1752,13 +1757,127 @@ async function xsExchange(bytes){
   }catch(e){ log("XS err: "+e.message); }
   finally{ xsBusy=false; }
 }
-function xsSet(field,value){ return xsExchange([0x26,field,value]); }
+function xsSet(field,value){ if(!xsVals) return; return xsExchange([0x26,field,value]); }
 async function xsLoad(hello){
   xsLast=Date.now();
   if(hello){ await xsExchange([0x28,1]); await new Promise(r=>setTimeout(r,150)); }
   await xsExchange([0x27]);
 }
 xsBuild();
+
+// ---- Gyro tester: a port of seriouspuck::Mapper's gyro path (mapper.cpp), fed the raw gyro from 0xAE ----
+const xsGt={run:false, bias:[0,0,0], prev:[0,0,0], cal:false, still:0, vx:0, vy:0, ts:null,
+  rx:0, ry:0, speed:0, active:false, yaw:0, pitch:0, lastDraw:0};
+function xsGtCfg(){
+  const val=f=>{ const el=document.querySelector(`#xsGyro [data-xs="${f}"]`); return el?+el.value:0; };
+  const inv=[...document.querySelectorAll('#xsGyro [data-xs="6"]')].reduce((m,c)=>c.checked?m|+c.dataset.bit:m,0);
+  return {mode:val(0), roll:val(1)===1, full:3600/Math.max(1,val(2)), curve:val(3)/100,
+    dead:Math.min(0.9,val(4)/100), smooth:1-0.9*val(5)/100, invX:!!(inv&1), invY:!!(inv&2)};
+}
+function xsGtShape(speed,c){
+  if(speed<=0) return 0;
+  return c.dead+(1-c.dead)*Math.pow(Math.min(1,speed/Math.max(1,c.full)),c.curve);
+}
+function xsGtFeed(p,o){
+  if(!xsGt.run) return;
+  const s16=i=>{ const v=p[i]|(p[i+1]<<8); return v>32767?v-65536:v; };
+  const raw=[s16(o),s16(o+2),s16(o+4)];
+  const ts=(p[o+6]|(p[o+7]<<8)|(p[o+8]<<16)|(p[o+9]<<24))>>>0, gate=p[o+10];
+  if(ts===xsGt.ts) return;
+  let dt=xsGt.ts===null?4000:((ts-xsGt.ts)>>>0);
+  xsGt.ts=ts;
+  if(dt<=0||dt>200000) dt=4000;
+  const c=xsGtCfg(), CPD=16.384, frames=dt/4000;
+  let still=true;
+  for(let i=0;i<3;i++){
+    if(Math.abs(raw[i]-xsGt.prev[i])>3*CPD) still=false;
+    if(xsGt.cal&&Math.abs(raw[i]-xsGt.bias[i])>6*CPD) still=false;
+    xsGt.prev[i]=raw[i];
+  }
+  xsGt.still=still?xsGt.still+dt:0;
+  if(xsGt.still>=500000){
+    const follow=xsGt.cal?1-Math.pow(1-0.02,frames):1;
+    for(let i=0;i<3;i++) xsGt.bias[i]+=(raw[i]-xsGt.bias[i])*follow;
+    xsGt.cal=true;
+  }
+  xsGt.active=c.mode===1||(c.mode===2&&!!(gate&1))||(c.mode===3&&!!(gate&2));
+  if(!xsGt.active||!xsGt.cal){ xsGt.vx=xsGt.vy=0; }
+  else{
+    const pitch=-(raw[0]-xsGt.bias[0])/CPD, roll=(raw[1]-xsGt.bias[1])/CPD, yaw=(raw[2]-xsGt.bias[2])/CPD;
+    let x=-(c.roll?roll:yaw), y=pitch;
+    if(c.invX) x=-x;
+    if(c.invY) y=-y;
+    if(Math.hypot(x,y)<1) x=y=0;
+    const a=1-Math.pow(1-Math.min(1,Math.max(0.01,c.smooth)),frames);
+    xsGt.vx+=(x-xsGt.vx)*a; xsGt.vy+=(y-xsGt.vy)*a;
+  }
+  const sp=Math.hypot(xsGt.vx,xsGt.vy), sh=xsGtShape(sp,c);
+  xsGt.speed=sp;
+  xsGt.rx=sp>0?xsGt.vx/sp*sh:0; xsGt.ry=sp>0?xsGt.vy/sp*sh:0;
+}
+function xsGtDraw(now){
+  if(!xsGt.run) return;
+  const dt=xsGt.lastDraw?Math.min(0.1,(now-xsGt.lastDraw)/1000):0; xsGt.lastDraw=now;
+  const c=xsGtCfg(), look=+$("#xsGtLook").value;
+  const mag=Math.min(1,Math.hypot(xsGt.rx,xsGt.ry));
+  xsGt.yaw=(xsGt.yaw+xsGt.rx*look*dt)%360;
+  xsGt.pitch=Math.max(-60,Math.min(60,xsGt.pitch+xsGt.ry*look*dt));
+  const acc="#5bd6a0", mut="#8a93a6", fg="#e7ecf3";
+  { const cv=$("#xsGtStick"), g=cv.getContext("2d"), W=cv.width, H=cv.height, R=70, cx=W/2, cy=H/2;
+    g.clearRect(0,0,W,H);
+    g.strokeStyle=mut; g.beginPath(); g.arc(cx,cy,R,0,Math.PI*2); g.stroke();
+    g.setLineDash([3,3]); g.beginPath(); g.arc(cx,cy,R*c.dead,0,Math.PI*2); g.stroke(); g.setLineDash([]);
+    g.beginPath(); g.moveTo(cx-R,cy); g.lineTo(cx+R,cy); g.moveTo(cx,cy-R); g.lineTo(cx,cy+R); g.stroke();
+    g.fillStyle=xsGt.active?acc:mut;
+    g.beginPath(); g.arc(cx+xsGt.rx*R,cy-xsGt.ry*R,7,0,Math.PI*2); g.fill();
+    g.fillStyle=fg; g.font="11px system-ui"; g.fillText("right stick",6,14); }
+  { const cv=$("#xsGtCurve"), g=cv.getContext("2d"), W=cv.width, H=cv.height, L=28, B=H-20, T=10, Rr=W-10;
+    const maxDps=Math.max(60,Math.ceil(c.full*1.2/60)*60);
+    g.clearRect(0,0,W,H);
+    g.strokeStyle=mut; g.beginPath(); g.moveTo(L,T); g.lineTo(L,B); g.lineTo(Rr,B); g.stroke();
+    g.strokeStyle=acc; g.beginPath();
+    for(let i=0;i<=100;i++){ const d=maxDps*i/100, v=i?xsGtShape(d,c):0, X=L+(Rr-L)*i/100, Y=B-(B-T)*v; i?g.lineTo(X,Y):g.moveTo(X,Y); }
+    g.stroke();
+    const px=L+(Rr-L)*Math.min(1,xsGt.speed/maxDps), py=B-(B-T)*mag;
+    g.fillStyle=xsGt.active?"#e3b341":mut; g.beginPath(); g.arc(px,py,5,0,Math.PI*2); g.fill();
+    g.fillStyle=fg; g.font="11px system-ui";
+    g.fillText("100%",2,T+4); g.fillText("0",L-10,B+3); g.fillText(maxDps+"°/s",Rr-44,B+14); g.fillText("rotation →",L+4,B+14); }
+  { const cv=$("#xsGtCam"), g=cv.getContext("2d"), W=cv.width, H=cv.height, PPD=4;
+    g.clearRect(0,0,W,H);
+    g.strokeStyle="#232a3a"; g.fillStyle=mut; g.font="10px system-ui";
+    const left=xsGt.yaw-W/2/PPD;
+    for(let d=Math.ceil(left/15)*15; d<left+W/PPD; d+=15){
+      const X=(d-left)*PPD; g.beginPath(); g.moveTo(X,0); g.lineTo(X,H); g.stroke();
+      if(d%45===0) g.fillText((((d%360)+360)%360)+"°",X+2,H-4);
+    }
+    const top=xsGt.pitch+H/2/PPD;
+    for(let d=Math.floor(top/15)*15; d>top-H/PPD; d-=15){
+      const Y=(top-d)*PPD; g.beginPath(); g.moveTo(0,Y); g.lineTo(W,Y); g.stroke();
+    }
+    g.strokeStyle="#d65b6e"; g.beginPath();
+    g.moveTo(W/2-10,H/2); g.lineTo(W/2+10,H/2); g.moveTo(W/2,H/2-10); g.lineTo(W/2,H/2+10); g.stroke();
+    g.fillStyle=fg; g.font="11px system-ui"; g.fillText("camera (preview)",6,14); }
+  const modeTxt=["gyro is Off in the settings","always on","hold a thumb on the right pad","hold LT"][c.mode]||"";
+  $("#xsGtInfo").textContent=!xsGt.cal?"Calibrating — lay the controller still…":
+    `${xsGt.active?"ACTIVE":"inactive ("+modeTxt+")"} · rotation ${xsGt.speed.toFixed(0)}°/s · stick ${(mag*100).toFixed(0)}% · full stick at ${c.full.toFixed(0)}°/s`;
+  requestAnimationFrame(xsGtDraw);
+}
+async function xsGtLoop(){
+  while(xsGt.run){
+    if(!dev||!xsCapable){ xsGtStop(); break; }
+    await xsExchange([0x27]);
+    await new Promise(r=>setTimeout(r,20));
+  }
+}
+function xsGtStop(){ xsGt.run=false; $("#xsGtStart").textContent="Start test"; $("#xsGtInfo").textContent="Stopped."; }
+$("#xsGtStart").onclick=()=>{
+  if(xsGt.run){ xsGtStop(); return; }
+  if(!dev||!xsCapable){ $("#xsGtInfo").textContent="Connect a puck running the XS firmware in Steam mode."; return; }
+  Object.assign(xsGt,{run:true, cal:false, still:0, vx:0, vy:0, ts:null, rx:0, ry:0, speed:0, yaw:0, pitch:0, lastDraw:0});
+  $("#xsGtStart").textContent="Stop test";
+  requestAnimationFrame(xsGtDraw); xsGtLoop();
+};
+$("#xsGtLook").oninput=()=>{ $("#xsGtLookV").textContent=$("#xsGtLook").value+"°/s"; };
 
 let inflight=false;
 async function refresh(){
@@ -3269,6 +3388,32 @@ function lzV2InstallHandlers(){
 	if(reset)reset.onclick=lzV2Reset;
 }
 lzV2InstallHandlers();
+
+(function cardCollapse(){
+	const KEY="openpuckCollapsed";
+	let st;
+	try{st=JSON.parse(localStorage.getItem(KEY))||{};}catch(e){st={};}
+	document.querySelectorAll(".card>h2").forEach(h=>{
+		const card=h.parentElement, k=card.id||h.textContent.trim();
+		const set=on=>{
+			card.classList.toggle("collapsed",on);
+			h.setAttribute("aria-expanded",String(!on));
+		};
+		h.setAttribute("role","button");
+		h.tabIndex=0;
+		set(!!st[k]);
+		const toggle=()=>{
+			const on=!card.classList.contains("collapsed");
+			set(on);
+			if(on)st[k]=1;else delete st[k];
+			try{localStorage.setItem(KEY,JSON.stringify(st));}catch(e){}
+		};
+		h.addEventListener("click",toggle);
+		h.addEventListener("keydown",e=>{
+			if(e.key==="Enter"||e.key===" "){e.preventDefault();toggle();}
+		});
+	});
+})();
 </script>
 </body>
 </html>

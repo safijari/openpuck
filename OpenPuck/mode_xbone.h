@@ -2,8 +2,8 @@
 // SeriousPuck XS build only (make xs-nrf); see SeriousPuck/README.md.
 //
 // The console's authentication is answered by a real Xbox controller on the RP2040 USB host
-// bridge (seriouspuck_link). Input = Steam Controller (with gyro aim) + keyboard/mouse + the real
-// controller, combined.
+// bridge (seriouspuck_link). Input = Steam Controller (with gyro aim) + the real controller,
+// combined.
 #pragma once
 #include <stdint.h>
 

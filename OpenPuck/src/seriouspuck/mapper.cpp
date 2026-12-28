@@ -211,8 +211,8 @@ XboxState Mapper::map(uint32_t now_us) const
 		out.ry = pad_axis(in.rpad_y, config_.right_pad_sensitivity);
 	}
 
-	// Gyro: rotation speed -> stick deflection with the same shaping as the mouse (curve, offset
-	// over the game's dead zone), added to the physical stick.
+	// Gyro: rotation speed -> stick deflection, shaped with a response curve and lifted over the
+	// game's dead zone, added to the physical stick.
 	const float speed = std::sqrt(vel_x_ * vel_x_ + vel_y_ * vel_y_);
 	if (speed > 0.0f) {
 		const float full = std::max(config_.gyro_full_scale_dps, 1.0f);

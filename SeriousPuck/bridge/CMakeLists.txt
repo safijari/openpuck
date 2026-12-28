@@ -1,6 +1,6 @@
 # SeriousPuck USB host bridge for the XIAO RP2040 (pico-sdk, no GP2040-CE).
 #
-#   nRF52840 <-UART 1 Mbaud-> RP2040 <-native USB host-> Xbox controller (auth), keyboard, mouse
+#   nRF52840 <-UART 1 Mbaud-> RP2040 <-native USB host-> Xbox controller (auth)
 #
 # Build: make xs-bridge (PICO_SDK_PATH, default ../pico-sdk next to this repository)
 cmake_minimum_required(VERSION 3.13)

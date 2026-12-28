@@ -2,11 +2,10 @@
 //
 // The nRF52840 is the controller the Xbox sees. This board gives it what the nRF cannot do itself:
 //  - a real Xbox One / Series controller on the USB host port, started by seriouspuck::GipHost,
-//    whose answers to the console's authentication are relayed over UART (GipToPad / GipFromPad);
-//  - a USB keyboard and mouse (boot protocol), sent as Keyboard / Mouse frames.
+//    whose answers to the console's authentication are relayed over UART (GipToPad / GipFromPad).
 //
 // Wiring (stacked XIAO boards): RP D2 (GP28, TX) -> nRF D2 (RX), RP D3 (GP29, RX) <- nRF D3 (TX),
-// 5V and GND shared. The devices plug into the RP2040's USB-C through an OTG adapter or hub.
+// 5V and GND shared. The controller plugs into the RP2040's USB-C through an OTG adapter or hub.
 #include <cstring>
 
 #include "hardware/irq.h"
@@ -32,7 +31,6 @@ constexpr uint kRxPin = 29; // D3
 #endif
 uart_inst_t *const kUart = uart0;
 constexpr uint32_t kStatusPeriodMs = 1000;
-constexpr uint32_t kMousePeriodUs = 1000;
 
 // ---- UART link ------------------------------------------------------------------------------
 
@@ -84,16 +82,6 @@ void send(Packet &p)
 GipHost gip;
 Decoder decoder;
 
-uint8_t keyboard_addr = 0, keyboard_idx = 0;
-uint8_t mouse_addr = 0, mouse_idx = 0;
-KeyboardReport keyboard{};
-bool keyboard_dirty = false;
-
-uint8_t mouse_buttons = 0;
-int32_t mouse_dx = 0, mouse_dy = 0, mouse_wheel = 0;
-bool mouse_dirty = false;
-uint32_t mouse_sent_us = 0;
-
 HostStatus last_status{};
 uint32_t status_sent_ms = 0;
 bool status_now = true;
@@ -113,10 +101,6 @@ HostStatus current_status()
 			s.flags |= PadReady;
 		tuh_vid_pid_get(pad, &s.pad_vid, &s.pad_pid);
 	}
-	if (keyboard_addr)
-		s.flags |= KeyboardMounted;
-	if (mouse_addr)
-		s.flags |= MouseMounted;
 	return s;
 }
 
@@ -195,37 +179,6 @@ void pump_gip(uint32_t now)
 	}
 }
 
-void pump_hid(uint32_t now_us)
-{
-	if (keyboard_dirty) {
-		Packet p;
-		p.type = MessageType::Keyboard;
-		p.keyboard = keyboard;
-		send(p);
-		keyboard_dirty = false;
-	}
-	if (mouse_dirty && now_us - mouse_sent_us >= kMousePeriodUs) {
-		Packet p;
-		p.type = MessageType::Mouse;
-		auto clamp16 = [](int32_t v) -> int16_t {
-			return static_cast<int16_t>(v > 32767  ? 32767 :
-						    v < -32768 ? -32768 :
-								 v);
-		};
-		p.mouse.buttons = mouse_buttons;
-		p.mouse.dx = clamp16(mouse_dx);
-		p.mouse.dy = clamp16(mouse_dy);
-		p.mouse.wheel =
-			static_cast<int8_t>(mouse_wheel > 127  ? 127 :
-					    mouse_wheel < -127 ? -127 :
-								 mouse_wheel);
-		send(p);
-		mouse_dx = mouse_dy = mouse_wheel = 0;
-		mouse_dirty = false;
-		mouse_sent_us = now_us;
-	}
-}
-
 // Blue LED: off = nothing, blink = controller started, on = controller ready for auth.
 void led(uint32_t now)
 {
@@ -234,8 +187,6 @@ void led(uint32_t now)
 		on = true;
 	else if (xbone_host::address())
 		on = (now / 250) & 1;
-	else if (keyboard_addr || mouse_addr)
-		on = (now / 1000) % 10 == 0;
 	gpio_put(PICO_DEFAULT_LED_PIN, !on); // active low
 }
 
@@ -264,63 +215,6 @@ void on_sent(uint8_t)
 }
 } // namespace xbone_host
 
-// ---- Keyboard / mouse ------------------------------------------------------------------------
-
-extern "C" void tuh_hid_mount_cb(uint8_t dev_addr, uint8_t idx, const uint8_t *,
-				 uint16_t)
-{
-	const uint8_t proto = tuh_hid_interface_protocol(dev_addr, idx);
-	if (proto == HID_ITF_PROTOCOL_KEYBOARD && !keyboard_addr) {
-		keyboard_addr = dev_addr;
-		keyboard_idx = idx;
-	} else if (proto == HID_ITF_PROTOCOL_MOUSE && !mouse_addr) {
-		mouse_addr = dev_addr;
-		mouse_idx = idx;
-	} else {
-		return; // not a boot keyboard / mouse: ignore it
-	}
-	status_now = true;
-	tuh_hid_receive_report(dev_addr, idx);
-}
-
-extern "C" void tuh_hid_umount_cb(uint8_t dev_addr, uint8_t idx)
-{
-	if (dev_addr == keyboard_addr && idx == keyboard_idx) {
-		keyboard_addr = 0;
-		keyboard = KeyboardReport{};
-		keyboard_dirty = true; // releases every key on the nRF
-		status_now = true;
-	}
-	if (dev_addr == mouse_addr && idx == mouse_idx) {
-		mouse_addr = 0;
-		mouse_buttons = 0;
-		mouse_dirty = true;
-		status_now = true;
-	}
-}
-
-extern "C" void tuh_hid_report_received_cb(uint8_t dev_addr, uint8_t idx,
-					   const uint8_t *report, uint16_t len)
-{
-	if (dev_addr == keyboard_addr && idx == keyboard_idx && len >= 8) {
-		KeyboardReport k{};
-		k.modifiers = report[0];
-		std::memcpy(k.keys, report + 2, 6);
-		if (std::memcmp(&k, &keyboard, sizeof(k)) != 0) {
-			keyboard = k;
-			keyboard_dirty = true;
-		}
-	} else if (dev_addr == mouse_addr && idx == mouse_idx && len >= 3) {
-		mouse_buttons = report[0] & 0x1F;
-		mouse_dx += static_cast<int8_t>(report[1]);
-		mouse_dy += static_cast<int8_t>(report[2]);
-		if (len >= 4)
-			mouse_wheel += static_cast<int8_t>(report[3]);
-		mouse_dirty = true;
-	}
-	tuh_hid_receive_report(dev_addr, idx);
-}
-
 int main()
 {
 	gpio_init(PICO_DEFAULT_LED_PIN);
@@ -328,7 +222,6 @@ int main()
 	gpio_put(PICO_DEFAULT_LED_PIN, 1);
 
 	uart_setup();
-	tuh_hid_set_default_protocol(HID_PROTOCOL_BOOT);
 	tusb_rhport_init_t host_init = { .role = TUSB_ROLE_HOST,
 					 .speed = TUSB_SPEED_AUTO };
 	tusb_init(BOARD_TUH_RHPORT, &host_init);
@@ -338,7 +231,6 @@ int main()
 		poll_link();
 		const uint32_t ms = now_ms();
 		pump_gip(ms);
-		pump_hid(time_us_32());
 		send_status(ms);
 		led(ms);
 	}

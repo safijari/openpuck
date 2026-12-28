@@ -5,7 +5,7 @@
                (RP2040 -> nRF), GND to GND
   bridge PORT  talk to the RP2040 bridge alone (no nRF on top): adapter TX -> RP2040 D3, adapter
                RX <- RP2040 D2, GND. Asks for its status every second and prints everything it
-               sends (HostStatus, keyboard, mouse, Xbox pad packets)
+               sends (HostStatus, Xbox pad packets)
 
 Protocol: SeriousPuck/README.md (COBS frames, CRC-16/CCITT-FALSE, 1 Mbaud 8N1). Needs pyserial.
 """
@@ -16,8 +16,8 @@ import time
 
 BAUD = 1_000_000
 VERSION = 1
-GIP_TO_PAD, GIP_FROM_PAD, HOST_STATUS, KEYBOARD, MOUSE, COMMAND = 16, 17, 18, 19, 20, 21
-HOST_FLAGS = ["pad", "pad-ready", "keyboard", "mouse"]
+GIP_TO_PAD, GIP_FROM_PAD, HOST_STATUS, COMMAND = 16, 17, 18, 21
+HOST_FLAGS = ["pad", "pad-ready"]
 
 
 def crc16(data: bytes) -> int:
@@ -81,11 +81,6 @@ def describe(msg_type, seq, payload, frames, bad):
         names = [n for i, n in enumerate(HOST_FLAGS) if flags >> i & 1]
         return (f"host seq={seq} {'+'.join(names) or 'nothing'} pad={vid:04x}:{pid:04x} "
                 f"rev={rev} frames={frames} bad={bad}")
-    if msg_type == KEYBOARD:
-        return f"keyboard seq={seq} mods=0x{payload[0]:02x} keys={list(payload[1:])}"
-    if msg_type == MOUSE:
-        buttons, dx, dy, wheel = struct.unpack("<Bhhb", payload)
-        return f"mouse seq={seq} buttons=0x{buttons:02x} dx={dx} dy={dy} wheel={wheel}"
     if msg_type in (GIP_TO_PAD, GIP_FROM_PAD):
         arrow = "-> pad" if msg_type == GIP_TO_PAD else "<- pad"
         return f"gip {arrow} seq={seq} {payload.hex(' ')}"
@@ -114,17 +109,13 @@ def sniff(port, hello=False):
     import serial
     s = serial.Serial(port, BAUD, timeout=0.1)
     state = {"buf": bytearray(), "frames": 0, "bad": 0}
-    last_mouse, last_hello, seq = 0.0, 0.0, 0
+    last_hello, seq = 0.0, 0
     while True:
         if hello and time.monotonic() - last_hello > 1:
             last_hello = time.monotonic()
             s.write(frame(COMMAND, seq, bytes([1])))  # BridgeCommand::Hello
             seq += 1
         for msg_type, fseq, payload in read_frames(s, state):
-            if msg_type == MOUSE:  # up to 1000 per second: print a few
-                if time.monotonic() - last_mouse < 0.2:
-                    continue
-                last_mouse = time.monotonic()
             print(describe(msg_type, fseq, payload, state["frames"], state["bad"]), flush=True)
 
 
@@ -134,7 +125,7 @@ def main():
     ap.add_argument("port", nargs="?")
     a = ap.parse_args()
     if a.command == "selftest":
-        f = frame(HOST_STATUS, 7, struct.pack("<BHHB", 3, 0x045E, 0x0B12, 1))
+        f = frame(HOST_STATUS, 7, struct.pack("<BHHB", 3, 0x045E, 0x0B12, 2))
         parsed = parse(cobs_decode(f[:-1]))
         assert parsed is not None
         print(describe(*parsed, 1, 0), file=sys.stderr)

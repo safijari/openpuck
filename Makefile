@@ -147,7 +147,7 @@ uf2:
 
 # --- SeriousPuck XS: Xbox Series adapter (SeriousPuck/README.md) -------------
 # Stacked Seeed XIAO nRF52840 (MODE_XBONE towards the console) + XIAO RP2040 (USB host bridge
-# for the auth controller, keyboard and mouse). The XIAO bootloader carries S140 7.3.0, so the
+# for the auth controller). The XIAO bootloader carries S140 7.3.0, so the
 # app starts at 0x27000: Feather pin map with a linker script moved up 4 KB. XS_SD=6 builds
 # for a bootloader with S140 6.1.1 (stock Feather layout). The UART runs on pads D2/D3 of both
 # boards; XS_UART=d6d7 builds both images for D6/D7 instead.

@@ -2,7 +2,7 @@
 // bridge (XIAO RP2040). See SeriousPuck/README.md.
 //
 // 1 Mbaud, frames of seriouspuck/protocol.hpp. The RP2040 sends what is plugged into its USB host
-// port (Xbox controller GIP packets, keyboard, mouse, HostStatus); the nRF sends GIP packets for
+// port (Xbox controller GIP packets, HostStatus); the nRF sends GIP packets for
 // the controller (console authentication) and BridgeCommands.
 #pragma once
 #include "src/seriouspuck/protocol.hpp"

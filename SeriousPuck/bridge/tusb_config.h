@@ -10,13 +10,8 @@
 
 #define CFG_TUH_ENUMERATION_BUFSIZE 512
 
-// A hub lets a controller, a keyboard and a mouse share the one port.
+// A powered hub may sit between the port and a controller that draws too much for it.
 #define CFG_TUH_HUB 1
 #define CFG_TUH_DEVICE_MAX (3 * CFG_TUH_HUB + 1)
-
-// Keyboard + mouse, including combo receivers with several HID interfaces.
-#define CFG_TUH_HID 6
-#define CFG_TUH_HID_EPIN_BUFSIZE 64
-#define CFG_TUH_HID_EPOUT_BUFSIZE 64
 
 // The Xbox controller is handled by the application driver in xbone_host.cpp.

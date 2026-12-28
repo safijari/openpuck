@@ -10,7 +10,7 @@ namespace seriouspuck
 constexpr uint8_t kVersion = 1;
 // Bridge firmware compatibility level, reported in HostStatus. Raise it whenever the meaning of a
 // frame changes, so the panel can flag an nRF and an RP2040 built from incompatible sources.
-constexpr uint8_t kLinkRevision = 1;
+constexpr uint8_t kLinkRevision = 2;
 constexpr uint32_t kDefaultBaud = 1000000;
 constexpr std::size_t kHeaderSize = 6;
 constexpr std::size_t kCrcSize = 2;
@@ -18,23 +18,20 @@ constexpr std::size_t kMaxGipSize = 64; // one USB full-speed interrupt packet
 // Revision 0 bridges send the first 5 bytes only.
 constexpr std::size_t kHostStatusPayloadSize = 6;
 constexpr std::size_t kHostStatusPayloadSizeV0 = 5;
-constexpr std::size_t kKeyboardPayloadSize = 7;
-constexpr std::size_t kMousePayloadSize = 6;
 constexpr std::size_t kCommandPayloadSize = 1;
 // Largest raw (decoded) frame: header + largest payload (a GIP packet) + CRC.
 constexpr std::size_t kMaxRawFrame = kHeaderSize + kMaxGipSize + kCrcSize;
 // Largest encoded frame: COBS overhead (1 byte per 254) + terminator.
 constexpr std::size_t kMaxEncodedFrame = kMaxRawFrame + kMaxRawFrame / 254 + 2;
 
-// Types 1..3 belonged to the GP2040-CE prototype and are no longer valid.
+// Types 1..3 belonged to the GP2040-CE prototype and are no longer valid;
+// 19 and 20 carried keyboard and mouse reports up to link revision 1.
 enum class MessageType : uint8_t {
 	// nRF -> RP2040: raw GIP packet for the Xbox controller (console auth)
 	GipToPad = 16,
 	// RP2040 -> nRF: raw GIP packet from the Xbox controller
 	GipFromPad = 17,
 	HostStatus = 18, // RP2040 -> nRF: what is plugged into the USB host
-	Keyboard = 19, // RP2040 -> nRF: boot keyboard report
-	Mouse = 20, // RP2040 -> nRF: mouse movement since the previous frame
 	Command = 21, // nRF -> RP2040: BridgeCommand
 };
 
@@ -75,8 +72,6 @@ enum HostFlag : uint8_t {
 	PadReady =
 		// the controller answered and was powered on: auth can be relayed
 	1u << 1,
-	KeyboardMounted = 1u << 2,
-	MouseMounted = 1u << 3,
 };
 
 enum class BridgeCommand : uint8_t {
@@ -97,18 +92,6 @@ struct HostStatus {
 	uint8_t link_revision = kLinkRevision; // 0 from bridges predating it
 };
 
-struct KeyboardReport {
-	uint8_t modifiers = 0; // HID boot keyboard modifier bits
-	uint8_t keys[6]{}; // HID usage codes, 0 = none
-};
-
-struct MouseReport {
-	uint8_t buttons = 0; // bit 0 left, 1 right, 2 middle, 3 back, 4 forward
-	// counts since the previous Mouse frame (+y down)
-	int16_t dx = 0, dy = 0;
-	int8_t wheel = 0;
-};
-
 // One Steam Controller report as the mapper consumes it.
 struct Input {
 	uint32_t buttons = 0;
@@ -127,8 +110,6 @@ struct Packet {
 	uint16_t sequence = 0;
 	Gip gip{};
 	HostStatus host{};
-	KeyboardReport keyboard{};
-	MouseReport mouse{};
 	BridgeCommand command = BridgeCommand::Hello;
 };
 

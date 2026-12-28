@@ -594,7 +594,9 @@ static bool webusbSendRfStatus()
 // SeriousPuck XS settings + bridge diagnostics, asked for with 0x26 / 0x27:
 //   [0xAE][len][version][fieldCount][values...][bridgeAlive][hostFlags][padVid u16][padPid u16]
 //   [badFrames u32][rxBytes u32][uartErrors u32][errorSrc][decoderBad u32][lost u32][ringOverruns u32]
-//   [pinProbe] (SP_PROBE_*)[bridge link revision][nRF link revision][app base >> 12].
+//   [pinProbe] (SP_PROBE_*)[bridge link revision][nRF link revision][app base >> 12]
+//   [gx gy gz s16][imu timestamp u32][gyro gate flags], the raw gyro of the active
+//   controller so the panel's gyro tester can replay mode 14's mapper.
 //   The app base tells the panel which UF2 images this board can take (0x27000 on an S140 7.x
 //   bootloader). 0x28 with command 0x80 re-runs the probe on the nRF instead of
 //   reaching the bridge.
@@ -605,7 +607,7 @@ static bool webusbSendXs()
 {
 	if (!usb_web.connected())
 		return true;
-	static uint8_t f[2 + 2 + seriouspuck::XsFieldCount + 10 + 25];
+	static uint8_t f[2 + 2 + seriouspuck::XsFieldCount + 10 + 25 + 11];
 	const seriouspuck::HostStatus &hs = spLinkHostStatus();
 	const uint32_t bad = spLinkBadFrames();
 	const SpLinkStats st = spLinkStats();
@@ -640,6 +642,17 @@ static bool webusbSendXs()
 #else
 	*q++ = 0x26;
 #endif
+	const int cs = (g_curSlot >= 0 && g_curSlot < NSLOT) ? g_curSlot : 0;
+	const PuckInput &in = g_in[cs];
+	const int16_t g[3] = { in.gx, in.gy, in.gz };
+	memcpy(q, g, 6);
+	q += 6;
+	for (uint8_t shift = 0; shift < 32u; shift += 8u)
+		*q++ = (uint8_t)(in.imuTimestampUs >> shift);
+
+	// Bit 0: right pad touched, bit 1: LT past the mapper's aim threshold (0x4000 of 0xFFFF).
+	*q++ = ((in.buttons & (TB_RPADT | TB_RPADC)) ? 1u : 0u) |
+	       (((in.buttons & TB_L2) || in.lt * 257u > 0x4000u) ? 2u : 0u);
 	if (tud_vendor_write_available() < sizeof f)
 		return false;
 	usb_web.write(f, sizeof f);
