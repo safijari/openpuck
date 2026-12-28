@@ -229,6 +229,48 @@ static unsigned long g_resumeMs = 0;
 
 // ===================== puck feature command channel =====================
 // `slot` is the interface index (interface N == bond slot N).
+// Feature-report replies on behalf of an Xbox pad. It presents itself as a Steam Controller (product 0x1302,
+// a real unit's attribute block), since that is what Steam expects behind a puck. The unit serial carries the
+// pad's address: Steam keeps per-controller settings by serial.
+static void padFeatureReply(Slot &S, uint8_t cmd, uint8_t len,
+			    const uint8_t *pl, uint16_t pln)
+{
+	static const uint8_t ATTR[25] = { 0x01, 0x02, 0x13, 0x00, 0x00,
+					  0x02, 0x00, 0x00, 0x00, 0x00,
+					  0x0A, 0x2E, 0xF9, 0xD2, 0x68,
+					  0x04, 0x57, 0xD0, 0x18, 0x6A,
+					  0x09, 0x48, 0x00, 0x00, 0x00 };
+	static const char HEX_DIGIT[] = "0123456789ABCDEF";
+
+	memset(S.resp, 0, sizeof S.resp);
+	S.resp[0] = cmd;
+	if (cmd == IBEX_CMD_GET_ATTRIBUTES_VALUES) {
+		S.resp[1] = sizeof ATTR;
+		memcpy(S.resp + 2, ATTR, sizeof ATTR);
+	} else if (cmd == IBEX_CMD_GET_STRING_ATTRIBUTE) {
+		uint8_t idx = pln > 0 ? pl[0] : 1;
+		char *out = (char *)(S.resp + 3);
+
+		S.resp[1] = 0x14;
+		S.resp[2] = idx;
+		if (idx <= 1) {
+			memcpy(out, "FXBX", 4);
+			for (int i = 0; i < 6; i++) {
+				uint8_t b = S.rec[9 - i];
+				out[4 + 2 * i] = HEX_DIGIT[b >> 4];
+				out[5 + 2 * i] = HEX_DIGIT[b & 15];
+			}
+		} else {
+			memcpy(out, "NA", 2);
+		}
+	} else {
+		S.resp[1] = len;
+		if (pln)
+			memcpy(S.resp + 2, pl, pln > 60 ? 60 : pln);
+	}
+	S.resp_len = 63;
+}
+
 static void handleSet(int slot, uint8_t rid, hid_report_type_t type,
 		      uint8_t const *b, uint16_t n)
 {
@@ -334,6 +376,13 @@ static void handleSet(int slot, uint8_t rid, hid_report_type_t type,
 	// TODO: Why do we spam this? Doesn't the controller respond with a TAG4 upon command receival?
 	if (rid == 1 && cmd == IBEX_CMD_TURN_OFF_CONTROLLER)
 		hapticSendShutdown((uint8_t)slot);
+
+	// An Xbox pad behind this interface has no such command channel, so the puck answers in the controller's
+	// place: relaying a query would leave pendingQueryCmd set for good and every GET stalled.
+	if (rid == 1 && g_slot[slot].ble) {
+		padFeatureReply(S, cmd, len, pl, pln);
+		return;
+	}
 
 	// report 0x01 = raw passthrough -> queue for RF relay to the controller
 	if (rid == 1 && n >= 2) {
@@ -511,7 +560,8 @@ static void handleSet(int slot, uint8_t rid, hid_report_type_t type,
 		S.resp_len = 63;
 		break;
 	case IBEX_CMD_TRITON_A2_OBSERVED_PAIRING_RECORD: // 0xA2: write/clear THIS interface's slot
-		if (len >= 24 && pln >= 24) {
+		// a pad's slot is assigned and freed by xbox_link only
+		if (len >= 24 && pln >= 24 && !S.ble) {
 			if (recEmpty(pl)) {
 				S.used = false;
 				memset(S.rec, 0, 24);

@@ -26,6 +26,10 @@ export const FIELD = {
 	wakeEn: 104,
 	/** BLE config console enable (protocol >= 25). Persists (Cfg tail). */
 	bleConsole: 105,
+	/** Xbox controllers (protocol >= 26): one of XBT_ACTION in xbox.ts. Runs a job, stores nothing itself. */
+	xbtAction: 106,
+	/** Reconnect paired Xbox controllers automatically. Persists. */
+	xbtAuto: 107,
 	/** RF recovery controls (protocol >= 22); none of these persist, they run a job. */
 	rf: {
 		status: 97,

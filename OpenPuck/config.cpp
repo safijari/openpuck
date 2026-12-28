@@ -54,6 +54,7 @@ uint8_t g_rumble = 1;
 uint8_t g_ledBright = 0;
 uint8_t g_swWakeEn = 1;
 uint8_t g_bleConsoleEn = 0;
+uint8_t g_xbtAuto = 1;
 
 void applyActiveType()
 {
@@ -118,6 +119,8 @@ struct Cfg {
 	uint8_t swWakeEn;
 	// BLE config console enable (ble_console; 0/1; 0xFF short file -> off)
 	uint8_t bleConsoleEn;
+	// Xbox-controller BLE auto-reconnect (xbox_link; 0/1; 0xFF short file -> on)
+	uint8_t xbtAuto;
 }; // rsvd0 = ex-padSmooth, now the one-shot debug-CDC arm
 
 // Shortest cfg.bin we still accept: the layout as of CFG_MAGIC 0xCF, i.e. everything before the appended tail.
@@ -230,7 +233,8 @@ void saveCfg()
 		  g_suspendOff,
 		  {},
 		  (uint8_t)(g_swWakeEn ? 1 : 0),
-		  (uint8_t)(g_bleConsoleEn ? 1 : 0) };
+		  (uint8_t)(g_bleConsoleEn ? 1 : 0),
+		  (uint8_t)(g_xbtAuto ? 1 : 0) };
 	memcpy(c.ext, g_cfgExt, sizeof c.ext);
 	for (int i = 0; i < ET_COUNT; i++) {
 		c.type[i] = g_type[i];
@@ -346,6 +350,9 @@ void loadCfg()
 			// BLE config console enable (0xFF = predating this tail field -> stay off)
 			if (c.bleConsoleEn <= 1)
 				g_bleConsoleEn = c.bleConsoleEn;
+			// Xbox BLE auto-reconnect (0xFF = predating this tail field -> stay on)
+			if (c.xbtAuto <= 1)
+				g_xbtAuto = c.xbtAuto;
 
 			// The poll RX window is now FIXED (g_rxWin is const) -- any persisted rxWin10 is ignored.
 		}

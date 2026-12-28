@@ -714,7 +714,7 @@ class DeviceState {
 	demo = $state(false);
 
 	/** Renders the shell against a recorded blob, for layout work without hardware. */
-	loadFixture() {
+	loadFixture(blob = buildBlob()) {
 		// Fixture mode skips init(), so diagnostics still needs its port.
 		diag.bind({
 			get connected() {
@@ -725,7 +725,7 @@ class DeviceState {
 			readRaw: (n) => this.transport.readRaw(n),
 		});
 		this.demo = true;
-		this.applyBlob(buildBlob());
+		this.applyBlob(blob);
 		this.conn = 'connected';
 		this.lizardLoaded = true; // no device to dump from
 		this.lizard = structuredClone(FIXTURE_LIZARD);

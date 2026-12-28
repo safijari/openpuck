@@ -44,6 +44,7 @@ using namespace Adafruit_LittleFS_Namespace;
 #include "fw_update.h"
 #include "usb_tx.h"
 #include "ble_console.h"
+#include "xbox_link.h"
 #include <stdio.h>
 
 #if CFG_TUD_HID < 4
@@ -156,6 +157,9 @@ void setup()
 	loadCfg();
 	rfApplyStartupLastGoodChannel();
 	loadBonds();
+	// Xbox-over-BLE: restore the bonded pad's slot (from /xbt_bonds.bin,
+	// not bonds.bin) before anything reads slot state.
+	xboxLinkInit();
 	// Lizard (desktop) keyboard/mouse binding table. Custom remapping applies ONLY in pure
 	// MODE_LIZARD: there we install the user's saved/editable map. In every other mode the
 	// seamless lizard (Steam mode with Steam closed) uses the built-in DEFAULT map, so edits
@@ -418,6 +422,8 @@ void loop()
 	puckCmdLogDrain(); // print captured USB feature commands (diagnostic; no-op unless g_cmdCapture)
 	faultDiagSetStage(9);
 	bleConsoleTask();
+	faultDiagSetStage(10);
+	xboxLinkTask(); // Xbox-over-BLE: scan/pair/stream lifecycle (own radio)
 	loops++;
 	if (millis() - secMs >= 1000) {
 		g_loopPeriodUs = loops ? (uint16_t)(1000000UL / loops) : 0;
@@ -473,5 +479,7 @@ void loop()
 	puckCmdLogDrain(); // print captured USB feature commands (diagnostic; no-op unless g_cmdCapture)
 	faultDiagSetStage(9);
 	bleConsoleTask();
+	faultDiagSetStage(10);
+	xboxLinkTask(); // Xbox-over-BLE: scan/pair/stream lifecycle (own radio)
 #endif
 }

@@ -69,6 +69,17 @@ static uint8_t computeOrder(uint8_t mask, int8_t out[NSLOT])
 		if (!have)
 			out[n++] = (int8_t)s;
 	}
+	// 3. Xbox pads keep their own order among each other, whichever connected first: a pad's bond slot IS its
+	// player position (xbox_link). Only the places held by pads are permuted, and only when the set changes
+	// and the device re-enumerates anyway.
+	for (uint8_t i = 0; i < n; i++)
+		for (uint8_t j = (uint8_t)(i + 1); j < n; j++)
+			if (g_slot[out[i]].ble && g_slot[out[j]].ble &&
+			    out[j] < out[i]) {
+				int8_t t = out[i];
+				out[i] = out[j];
+				out[j] = t;
+			}
 	return n;
 }
 static uint8_t maskOfList(const int8_t *list, uint8_t n)

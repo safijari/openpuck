@@ -80,14 +80,7 @@ static bool g_rumble80On[NSLOT] = { false, false, false, false };
 
 // ---- relay rings: one per bond slot. Multi-producer (USB ISR + loop-context console/xinput), one consumer
 // per slot (rfConnFlushRelay on that slot's poll turn). Producers serialize under PRIMASK.
-struct RelayMsg {
-	uint8_t rid, len;
-	bool isHaptic;
-	uint8_t data[RELAY_MAXP];
-	// set by the caller at relayEnqueue() time (see haptics.h) -- true iff a real controller reply is
-	// wanted for this specific message, i.e. whether rfConnFlushRelay appends the query-reply trailer.
-	bool expectReply;
-};
+// RelayMsg itself lives in haptics.h (the BLE-input link drains raw entries).
 // deep enough to hold a full Steam settings/LED transaction burst without loss
 #define RELAY_QLEN 32
 static RelayMsg g_rq[NSLOT][RELAY_QLEN];
@@ -256,8 +249,10 @@ bool haptic82Blocked(int slot)
 	int s = (slot >= 0) ? slot : g_curSlot;
 	if (s < 0 || s >= NSLOT)
 		return true;
+	// The settle time after a connect protects the Steam Controller's haptic
+	// engine; an Xbox pad has none.
 	return !hapticLinkUp(s) ||
-	       (g_hapticBlockUntil[s] &&
+	       (!g_slot[s].ble && g_hapticBlockUntil[s] &&
 		(int32_t)(millis() - g_hapticBlockUntil[s]) < 0);
 }
 // "Is haptics from this USB interface's slot allowed through?" -- the slot must be currently connected.
@@ -466,21 +461,18 @@ void rfConnQueueHapticRelay()
 			g_hapticStop--;
 	}
 }
-// Pop and encode one queued relay frame for slot `cur` into `p[0..*outLen-1]`.
-// Shared by rfConnFlushRelay() (native ESB) and Joy-Con 2 BLE/ESB coex.
-static bool hapticPopRelayFrame(int cur, uint8_t *p, uint8_t *outLen,
-				uint8_t maxLen, RelayMsg *outMsg,
-				uint8_t *outRl)
+// Pop one queued entry for slot `cur` (skipping voided ones) under a short critical section. Shared by the
+// ESB flush and the BLE-input link's raw drain (xbox_link), which re-frames the message for GATT instead of
+// the ESB sub-TLV form below.
+static bool relayPopRaw(int cur, RelayMsg *out)
 {
-	if (cur < 0 || cur >= NSLOT || !p || !outLen)
+	if (cur < 0 || cur >= NSLOT || !out)
 		return false;
 	// Snapshot one entry under a short critical section. relayEnqueue() (the producer) runs on the
 	// high-priority usbd task and, when the ring is full, evicts the oldest by advancing g_rqTail itself --
 	// the same variable this consumer reads/advances. Reading the entry while a producer could overwrite it
 	// is a torn read (and dual-writing g_rqTail desyncs head/tail), so copy the entry out and consume the
-	// slot atomically here, then do the (slow) RF TX on the copy with interrupts enabled.
-	RelayMsg msg;
-	bool have = false;
+	// slot atomically here, then do the (slow) TX on the copy with interrupts enabled.
 	uint32_t pm = __get_PRIMASK();
 	__disable_irq();
 	uint8_t guard = RELAY_QLEN + 1;
@@ -495,13 +487,25 @@ static bool hapticPopRelayFrame(int cur, uint8_t *p, uint8_t *outLen,
 		g_rqTail[cur] = rqNext(g_rqTail[cur]); // consume the slot
 		// rid 0 = entry voided by hapticCancelPendingOn -> skip
 		if (m.rid) {
-			msg = m; // copy out before the producer can reuse the slot
-			have = true;
-			break;
+			*out = m; // copy out before the producer can reuse the slot
+			__set_PRIMASK(pm);
+			return true;
 		}
 	}
 	__set_PRIMASK(pm);
-	if (!have)
+	return false;
+}
+
+// Pop and encode one queued relay frame for slot `cur` into `p[0..*outLen-1]`.
+// Shared by rfConnFlushRelay() (native ESB) and Joy-Con 2 BLE/ESB coex.
+static bool hapticPopRelayFrame(int cur, uint8_t *p, uint8_t *outLen,
+				uint8_t maxLen, RelayMsg *outMsg,
+				uint8_t *outRl)
+{
+	if (cur < 0 || cur >= NSLOT || !p || !outLen)
+		return false;
+	RelayMsg msg;
+	if (!relayPopRaw(cur, &msg))
 		return false;
 
 	RelayMsg &m = msg;
@@ -559,6 +563,11 @@ bool hapticPopRelayPayload(int slot, uint8_t *out, uint8_t *outLen,
 			   uint8_t maxLen)
 {
 	return hapticPopRelayFrame(slot, out, outLen, maxLen, nullptr, nullptr);
+}
+
+bool hapticPopRelayMsg(int slot, RelayMsg *out)
+{
+	return relayPopRaw(slot, out);
 }
 
 // rfConnFlushRelay(ch, s1): drain one entry from the current slot's relay queue and TX it. Each slot's queue

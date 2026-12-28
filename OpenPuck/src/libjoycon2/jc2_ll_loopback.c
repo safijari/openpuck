@@ -12,9 +12,9 @@
 #if defined(JC2_HOST_TEST)
 
 static jc2_ll_callbacks_t s_lb_cbs = { 0 };
-static jc2_ll_conn_t s_lb_conns[JC2_MAX_LINKS];
-static jc2_link_diag_t s_lb_diags[JC2_MAX_LINKS];
-static uint8_t s_lb_macs[JC2_MAX_LINKS][6];
+static jc2_ll_conn_t s_lb_conns[JC2_LL_LINKS];
+static jc2_link_diag_t s_lb_diags[JC2_LL_LINKS];
+static uint8_t s_lb_macs[JC2_LL_LINKS][6];
 
 static bool s_lb_adv = false;
 static uint8_t s_lb_adv_side = 0u;
@@ -28,6 +28,31 @@ static uint32_t s_lb_gap_free_us = 0xFFFFFFFFu;
 static bool s_lb_gap_held = false;
 static jc2_gap_stats_t s_lb_gap_stats = { 0 };
 static uint32_t s_lb_prng_state = 0xA53C9E47u;
+
+/* OpenPuck delta (NOTICE.md item 4): central-role loopback state. */
+#define LB_SCAN_RING_DEPTH 8u
+typedef struct {
+	bool armed;
+	uint8_t addr_type;
+	uint8_t addr[6];
+	jc2_adv_filter_t filter;
+	uint8_t pdu[JC2_CIND_LEN];
+} lb_target_t;
+
+static bool s_lb_scan = false;
+static bool s_lb_scan_report = false;
+static jc2_scan_rec_t s_lb_scan_ring[LB_SCAN_RING_DEPTH];
+static uint8_t s_lb_scan_head = 0u;
+static uint8_t s_lb_scan_tail = 0u;
+static lb_target_t s_lb_targets[JC2_LL_LINKS];
+
+/* The Joy-Con 2 callbacks never see a central-role link. */
+static const jc2_ll_callbacks_t *lb_cbs(uint8_t link)
+{
+	static const jc2_ll_callbacks_t none;
+
+	return link < JC2_MAX_LINKS ? &s_lb_cbs : &none;
+}
 
 uint32_t jc2_port_irq_lock(void)
 {
@@ -90,6 +115,11 @@ void jc2_lb_reset(void)
 	s_lb_gap_held = false;
 	memset(&s_lb_gap_stats, 0, sizeof(s_lb_gap_stats));
 	s_lb_prng_state = 0xA53C9E47u;
+	s_lb_scan = false;
+	s_lb_scan_report = false;
+	s_lb_scan_head = 0u;
+	s_lb_scan_tail = 0u;
+	memset(s_lb_targets, 0, sizeof(s_lb_targets));
 }
 
 void jc2_lb_set_now_us(uint32_t now_us)
@@ -116,7 +146,7 @@ bool jc2_lb_get_adv(uint8_t *out_side, uint8_t out_mac[6], uint8_t out_adv[31],
 	if (out_side)
 		*out_side = s_lb_adv_side;
 	if (out_mac)
-		memcpy(out_mac, s_lb_macs[s_lb_adv_side & 1u], 6);
+		memcpy(out_mac, s_lb_macs[s_lb_adv_side & JC2_LINK_MASK], 6);
 	if (out_adv && s_lb_adv_len > 0u)
 		memcpy(out_adv, s_lb_adv_data, s_lb_adv_len);
 	if (out_adv_len)
@@ -133,7 +163,7 @@ bool jc2_lb_connect(jc2_lb_central_t *cent, uint8_t side, uint8_t pdu_hdr,
 {
 	jc2_ll_conn_t *c;
 
-	side &= 1u;
+	side &= JC2_LINK_MASK;
 	c = &s_lb_conns[side];
 	if (!cent || !pay34 || c->active)
 		return false;
@@ -169,7 +199,7 @@ bool jc2_lb_exchange(jc2_lb_central_t *cent, uint8_t rx_llid,
 
 	if (!cent)
 		return false;
-	c = &s_lb_conns[cent->side & 1u];
+	c = &s_lb_conns[cent->side & JC2_LINK_MASK];
 	if (!c->active)
 		return false;
 
@@ -278,7 +308,7 @@ bool jc2_lb_exchange(jc2_lb_central_t *cent, uint8_t rx_llid,
 
 jc2_ll_conn_t *jc2_lb_get_conn(uint8_t side)
 {
-	return &s_lb_conns[side & 1u];
+	return &s_lb_conns[side & JC2_LINK_MASK];
 }
 
 void jc2_ll_read_device_mac(uint8_t out_mac[6])
@@ -301,7 +331,7 @@ void jc2_ll_init(const jc2_ll_callbacks_t *cbs)
 void jc2_ll_set_mac(uint8_t side, const uint8_t mac_le[6])
 {
 	if (mac_le)
-		memcpy(s_lb_macs[side & 1u], mac_le, 6);
+		memcpy(s_lb_macs[side & JC2_LINK_MASK], mac_le, 6);
 }
 
 void jc2_ll_start_adv(uint8_t side, const uint8_t *adv_data, uint8_t adv_len,
@@ -312,7 +342,7 @@ void jc2_ll_start_adv(uint8_t side, const uint8_t *adv_data, uint8_t adv_len,
 	if (scan_rsp_len > 31u)
 		scan_rsp_len = 31u;
 	s_lb_adv = true;
-	s_lb_adv_side = side & 1u;
+	s_lb_adv_side = side & JC2_LINK_MASK;
 	s_lb_adv_len = adv_len;
 	if (adv_len > 0u && adv_data)
 		memcpy(s_lb_adv_data, adv_data, adv_len);
@@ -338,19 +368,19 @@ uint8_t jc2_ll_adv_side(void)
 
 bool jc2_ll_is_connected(uint8_t side)
 {
-	return s_lb_conns[side & 1u].active;
+	return s_lb_conns[side & JC2_LINK_MASK].active;
 }
 
 bool jc2_ll_is_secured(uint8_t side)
 {
-	const jc2_ll_conn_t *c = &s_lb_conns[side & 1u];
+	const jc2_ll_conn_t *c = &s_lb_conns[side & JC2_LINK_MASK];
 
 	return c->active && c->secured;
 }
 
 uint16_t jc2_ll_get_cccd(uint8_t side, uint16_t cccd_handle)
 {
-	const jc2_ll_conn_t *c = &s_lb_conns[side & 1u];
+	const jc2_ll_conn_t *c = &s_lb_conns[side & JC2_LINK_MASK];
 
 	if (!c->active)
 		return 0u;
@@ -371,14 +401,14 @@ uint16_t jc2_ll_get_cccd(uint8_t side, uint16_t cccd_handle)
 
 uint16_t jc2_ll_get_mtu(uint8_t side)
 {
-	const jc2_ll_conn_t *c = &s_lb_conns[side & 1u];
+	const jc2_ll_conn_t *c = &s_lb_conns[side & JC2_LINK_MASK];
 
 	return c->active ? c->mtu : 0u;
 }
 
 uint8_t jc2_ll_tx_queue_depth(uint8_t side)
 {
-	const jc2_ll_conn_t *c = &s_lb_conns[side & 1u];
+	const jc2_ll_conn_t *c = &s_lb_conns[side & JC2_LINK_MASK];
 
 	if (!c->active)
 		return 0u;
@@ -389,18 +419,18 @@ uint8_t jc2_ll_tx_queue_depth(uint8_t side)
 bool jc2_ll_notify(uint8_t side, uint16_t val_handle, const uint8_t *data,
 		   uint16_t len, bool is_input_hvn)
 {
-	jc2_ll_conn_t *c = &s_lb_conns[side & 1u];
+	jc2_ll_conn_t *c = &s_lb_conns[side & JC2_LINK_MASK];
 	bool ok;
 
 	ok = jc2_ll_enqueue_att_ntf(c, val_handle, data, len, is_input_hvn);
 	if (!ok && is_input_hvn && c->active)
-		s_lb_diags[side & 1u].hvx_drop++;
+		s_lb_diags[side & JC2_LINK_MASK].hvx_drop++;
 	return ok;
 }
 
 void jc2_ll_disconnect(uint8_t side, uint8_t reason)
 {
-	jc2_ll_conn_t *c = &s_lb_conns[side & 1u];
+	jc2_ll_conn_t *c = &s_lb_conns[side & JC2_LINK_MASK];
 
 	if (!c->active || c->terminate_pending)
 		return;
@@ -430,24 +460,226 @@ void jc2_ll_set_adv_params(bool random_addr, uint32_t interval_us)
 bool jc2_ll_send_l2cap(uint8_t side, uint16_t cid, const uint8_t *data,
 		       uint16_t len)
 {
-	jc2_ll_conn_t *c = &s_lb_conns[side & 1u];
+	jc2_ll_conn_t *c = &s_lb_conns[side & JC2_LINK_MASK];
 
 	return c->active && jc2_ll_enqueue_l2cap(c, cid, data, len, false);
 }
 
 void jc2_ll_drop(uint8_t side)
 {
-	s_lb_conns[side & 1u].active = false;
+	s_lb_conns[side & JC2_LINK_MASK].active = false;
 }
 
 void jc2_ll_poll(void)
 {
 	uint8_t s;
 
-	for (s = 0u; s < JC2_MAX_LINKS; s++) {
+	for (s = 0u; s < JC2_LL_LINKS; s++) {
 		if (s_lb_conns[s].active && !s_lb_conns[s].staged_valid)
-			(void)jc2_ll_stage_next_tx(&s_lb_conns[s], &s_lb_cbs);
+			(void)jc2_ll_stage_next_tx(&s_lb_conns[s], lb_cbs(s));
 	}
+}
+
+/*
+ * OpenPuck delta (NOTICE.md item 4): central role. jc2_lb_hear_adv() stands in
+ * for the scanner's radio: it applies the same target match as the nRF52 ISR.
+ */
+bool jc2_lb_hear_adv(uint8_t ch, uint8_t hdr, const uint8_t *payload,
+		     uint8_t len, uint8_t *out_link, uint8_t out_cind[36])
+{
+	uint8_t i;
+
+	if (!s_lb_scan || len > 37u)
+		return false;
+	for (i = 0u; i < JC2_LL_LINKS; i++) {
+		lb_target_t *t = &s_lb_targets[i];
+		uint32_t end_us;
+		uint32_t delay;
+
+		if (!t->armed || s_lb_conns[i].active ||
+		    !jc2_ll_adv_is_connectable_from(hdr, payload, len, t->addr,
+						    t->addr_type,
+						    s_lb_macs[i]) ||
+		    (t->filter && !t->filter(hdr, payload, len)))
+			continue;
+		end_us = s_lb_now_us + 502u;
+		delay = jc2_ll_first_event_delay(NULL, end_us, 0u);
+		jc2_ll_cind_set_win_offset(
+			t->pdu,
+			(uint16_t)((delay - 1250u - JC2_CIND_WIN_LEAD_US) /
+				   1250u));
+		t->armed = false;
+		jc2_ll_initiate_commit(&s_lb_conns[i], end_us, end_us + delay);
+		if (out_link)
+			*out_link = i;
+		if (out_cind)
+			memcpy(out_cind, t->pdu, JC2_CIND_LEN);
+		return true;
+	}
+	if (s_lb_scan_report && len >= 6u &&
+	    (uint8_t)(s_lb_scan_head - s_lb_scan_tail) < LB_SCAN_RING_DEPTH) {
+		jc2_scan_rec_t *it = &s_lb_scan_ring[s_lb_scan_head &
+						     (LB_SCAN_RING_DEPTH - 1u)];
+
+		it->ch = ch;
+		it->hdr = hdr;
+		it->len = len;
+		memcpy(it->data, payload, len);
+		s_lb_scan_head++;
+	}
+	return false;
+}
+
+void jc2_ll_scan_start(uint32_t dwell_us, uint32_t pause_us, bool report)
+{
+	(void)dwell_us;
+	(void)pause_us;
+	s_lb_scan = true;
+	s_lb_scan_report = report;
+}
+
+void jc2_ll_scan_stop(void)
+{
+	s_lb_scan = false;
+	s_lb_scan_report = false;
+	s_lb_scan_tail = s_lb_scan_head;
+}
+
+bool jc2_ll_scan_active(void)
+{
+	return s_lb_scan;
+}
+
+bool jc2_ll_scan_pop(jc2_scan_rec_t *out)
+{
+	if (!out || s_lb_scan_tail == s_lb_scan_head)
+		return false;
+	*out = s_lb_scan_ring[s_lb_scan_tail & (LB_SCAN_RING_DEPTH - 1u)];
+	s_lb_scan_tail++;
+	return true;
+}
+
+bool jc2_ll_connect_arm(uint8_t link, const uint8_t peer_addr[6],
+			uint8_t peer_addr_type, uint16_t interval_125,
+			uint16_t latency, uint16_t timeout_10ms)
+{
+	lb_target_t *t = &s_lb_targets[link & JC2_LINK_MASK];
+
+	link &= JC2_LINK_MASK;
+	if (!peer_addr || t->armed ||
+	    !jc2_ll_initiate_prepare(&s_lb_conns[link], link, s_lb_macs[link],
+				     0u, peer_addr, peer_addr_type,
+				     interval_125, latency, timeout_10ms,
+				     t->pdu, &s_lb_diags[link]))
+		return false;
+	memcpy(t->addr, peer_addr, 6);
+	t->addr_type = peer_addr_type & 1u;
+	t->armed = true;
+	return true;
+}
+
+void jc2_ll_set_connect_filter(uint8_t link, jc2_adv_filter_t filter)
+{
+	s_lb_targets[link & JC2_LINK_MASK].filter = filter;
+}
+
+void jc2_ll_connect_disarm(uint8_t link)
+{
+	s_lb_targets[link & JC2_LINK_MASK].armed = false;
+}
+
+bool jc2_ll_connect_armed(uint8_t link)
+{
+	return s_lb_targets[link & JC2_LINK_MASK].armed;
+}
+
+bool jc2_ll_is_established(uint8_t link)
+{
+	const jc2_ll_conn_t *c = &s_lb_conns[link & JC2_LINK_MASK];
+
+	return c->active && c->established;
+}
+
+bool jc2_ll_start_enc(uint8_t link, const uint8_t ltk_le[16],
+		      const uint8_t rand[8], uint16_t ediv)
+{
+	return jc2_ll_enc_start(&s_lb_conns[link & JC2_LINK_MASK], ltk_le, rand,
+				ediv);
+}
+
+uint8_t jc2_ll_enc_error(uint8_t link)
+{
+	return s_lb_conns[link & JC2_LINK_MASK].enc_error;
+}
+
+static void lb_kill(jc2_ll_conn_t *c, uint8_t reason)
+{
+	c->active = false;
+	s_lb_diags[c->side].disc_cnt++;
+	s_lb_diags[c->side].last_disc_reason = reason;
+	jc2_ll_log_evt(JC2_EVT_DISCONNECTED, c->side, reason);
+}
+
+bool jc2_lb_master_tx(uint8_t link, uint8_t *out_air, uint8_t *out_len)
+{
+	jc2_ll_conn_t *c = &s_lb_conns[link & JC2_LINK_MASK];
+	const uint8_t *tx;
+
+	if (!c->active)
+		return false;
+	if (!c->staged_valid)
+		(void)jc2_ll_stage_next_tx(c, lb_cbs(c->side));
+	tx = jc2_ll_master_tx(c);
+	*out_len = (uint8_t)(tx[1] + 2u);
+	memcpy(out_air, tx, *out_len);
+	return true;
+}
+
+void jc2_lb_master_rx(uint8_t link, const uint8_t *rx_air, bool can_store)
+{
+	jc2_ll_conn_t *c = &s_lb_conns[link & JC2_LINK_MASK];
+	bool is_new = false;
+	bool term_acked = false;
+
+	if (!c->active)
+		return;
+	c->event_counter++;
+	c->anchor_us += c->interval_us;
+	jc2_ll_next_data_channel(c);
+	if (!rx_air) {
+		c->missed_evts++;
+		return;
+	}
+	c->established = true;
+	c->missed_evts = 0u;
+	jc2_ll_master_rx(c, rx_air[0], rx_air[1], can_store, &is_new,
+			 &term_acked, &s_lb_diags[c->side]);
+	if (term_acked || !is_new || rx_air[1] == 0u)
+		return;
+	if (c->enc_rx) {
+		uint8_t pt[251];
+
+		if (!jc2_ble_ccm_decrypt(c->sk_be, c->iv, c->rx_ccm_cnt++,
+					 false, rx_air[0], &rx_air[2],
+					 rx_air[1], pt)) {
+			lb_kill(c, 0x3Du);
+			return;
+		}
+		jc2_ll_process_rx_pdu(c, rx_air[0], pt,
+				      (uint8_t)(rx_air[1] - 4u),
+				      &s_lb_diags[c->side], lb_cbs(c->side));
+	} else {
+		jc2_ll_process_rx_pdu(c, rx_air[0], &rx_air[2], rx_air[1],
+				      &s_lb_diags[c->side], lb_cbs(c->side));
+	}
+}
+
+void jc2_lb_link_loss(uint8_t link, uint8_t reason)
+{
+	jc2_ll_conn_t *c = &s_lb_conns[link & JC2_LINK_MASK];
+
+	if (c->active)
+		lb_kill(c, reason);
 }
 
 uint32_t jc2_ll_lock_bottom_half(void)
@@ -488,7 +720,7 @@ void jc2_ll_release_gap(void)
 
 const jc2_link_diag_t *jc2_ll_get_diag(uint8_t side)
 {
-	return &s_lb_diags[side & 1u];
+	return &s_lb_diags[side & JC2_LINK_MASK];
 }
 
 void jc2_ll_get_gap_stats(jc2_gap_stats_t *out, bool reset)

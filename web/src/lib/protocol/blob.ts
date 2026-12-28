@@ -6,6 +6,8 @@
 // carried over unchanged. Offsets are into the payload AFTER readFrame() strips
 // the 2-byte [0xA5][len] header, so a firmware buffer index N lands at N-2 here.
 
+import { NO_XBOX, parseXbox, XBT_END, type XboxStatus } from './xbox';
+
 export const MODE_NAMES = [
 	'Steam (puck)',
 	'Xbox 360',
@@ -36,6 +38,7 @@ export const STAGE_NAMES = [
 	'usbmount',
 	'usbtx',
 	'blecon',
+	'xbox',
 ] as const;
 
 /** Slowest-stage names. Shorter list than STAGE_NAMES -- the firmware only times these. */
@@ -134,6 +137,8 @@ export interface Caps {
 	wake: boolean;
 	/** v25: BLE config console (ble_console): blob p[198..199] flags/interval + field 105 (enable). */
 	bleConsole: boolean;
+	/** v26: Xbox controllers over BLE: blob tail (see xbox.ts) + fields 106 (action) and 107 (auto-reconnect). */
+	xboxBle: boolean;
 }
 
 /** Bits of the BLE console flags byte (BLECON_ST_* in ble_console.h). */
@@ -199,6 +204,8 @@ export interface DeviceStatus {
 	 * `intervalMs` is the live link's connection interval, 0 with no link.
 	 */
 	ble: { enabled: boolean; running: boolean; linked: boolean; blocked: boolean; intervalMs: number };
+	/** Xbox controllers over BLE; empty when the puck predates v26. */
+	xbox: XboxStatus;
 }
 
 const u16 = (p: Uint8Array, o: number) => p[o] | (p[o + 1] << 8);
@@ -235,6 +242,7 @@ export function parseBlob(p: Uint8Array): DeviceStatus {
 		joycon2: protocol >= 23,
 		wake: protocol >= 24 && p.length > 197,
 		bleConsole: protocol >= 25 && p.length > 199,
+		xboxBle: protocol >= 26 && p.length >= XBT_END,
 		slots: p.length >= 73,
 		slotStats: p.length >= 179,
 		typeConfig: p.length >= 73 + TYPE_COUNT * 9,
@@ -401,5 +409,6 @@ export function parseBlob(p: Uint8Array): DeviceStatus {
 			blocked: caps.bleConsole && !!(p[198] & BLE_CONSOLE_FLAG.blocked),
 			intervalMs: caps.bleConsole ? p[199] : 0,
 		},
+		xbox: caps.xboxBle ? parseXbox(p) : NO_XBOX,
 	};
 }

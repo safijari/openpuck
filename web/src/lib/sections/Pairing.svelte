@@ -5,6 +5,7 @@
 	import { recKeyHex, recName } from '$lib/protocol/hid';
 	import { hexEnc } from '$lib/protocol/backup';
 	import { device } from '$lib/state/device.svelte';
+	import { ui } from '$lib/state/ui.svelte';
 	import Panel from '$lib/components/Panel.svelte';
 	import InfoPopover from '$lib/components/InfoPopover.svelte';
 	import ConfirmDialog, { type ConfirmSpec } from '$lib/components/ConfirmDialog.svelte';
@@ -153,6 +154,12 @@
 			Pair a Steam Controller to a <strong>Valve puck</strong>, an <strong>OpenPuck</strong>, or both — then name,
 			reorder or forget the pairings from the same screen. No Steam software required: this drives the same pairing
 			commands Steam uses, over WebHID. Devices added before a reload re-attach on their own.
+		</p>
+		<p class="text-app-muted mt-2 text-sm">
+			Xbox controllers pair in the <strong>Xbox controllers</strong> card on the
+			<button type="button" class="text-primary-700-300 underline" onclick={() => ui.go('overview')}
+				>Overview page</button
+			>.
 		</p>
 	</Panel>
 

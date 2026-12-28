@@ -25,6 +25,11 @@ enum jc2_radio_phase {
 	RPHASE_ADV_SCAN_RSP_TX,
 	RPHASE_CONN_RX,
 	RPHASE_CONN_TX,
+	/* OpenPuck delta (NOTICE.md item 4): central role. */
+	RPHASE_SCAN_RX, // scanner listening on an advertising channel
+	RPHASE_CIND_TX, // CONNECT_IND transmission
+	RPHASE_CONN_MTX, // master connection event: TX half
+	RPHASE_CONN_MRX, // master connection event: RX half
 };
 
 typedef struct {
@@ -47,10 +52,29 @@ typedef struct {
 #define JC2_RX_RING_DEPTH 16u
 #define JC2_DEF_EVT_DEPTH 8u
 
+#define JC2_SCAN_RING_DEPTH 16u
+/*
+ * OpenPuck delta (NOTICE.md item 4): radio time a central-role event needs
+ * ahead of its anchor. JC2_MTX_RAMP_US is the TXEN ramp-up, started by the
+ * timer through PPI; JC2_MTX_PREP_US is the software setup before that, with
+ * enough slack for a masked interrupt. JC2_MTX_MIN_US is the least setup time
+ * the event can still make.
+ */
+#define JC2_MTX_RAMP_US 140u
+#define JC2_MTX_PREP_US 100u
+#define JC2_MTX_MIN_US 15u
+/*
+ * Spacing between two central-role links: longer than one full exchange (27
+ * encrypted octets each way) plus the ramp and setup of the next.
+ */
+#define JC2_MASTER_SPACING_US 1400u
+/* TIMER0 COMPARE[0] -> RADIO TXEN, a pre-programmed PPI channel. */
+#define JC2_PPI_TXEN_MSK (1UL << 20)
+
 static jc2_ll_callbacks_t s_cbs = { 0 };
-static jc2_ll_conn_t s_conns[JC2_MAX_LINKS];
-static jc2_link_diag_t s_diags[JC2_MAX_LINKS];
-static uint8_t s_macs[JC2_MAX_LINKS][6];
+static jc2_ll_conn_t s_conns[JC2_LL_LINKS];
+static jc2_link_diag_t s_diags[JC2_LL_LINKS];
+static uint8_t s_macs[JC2_LL_LINKS][6];
 
 static jc2_rx_ring_item_t s_rx_ring[JC2_RX_RING_DEPTH];
 static volatile uint8_t s_rx_head = 0u;
@@ -59,6 +83,35 @@ static volatile uint8_t s_rx_tail = 0u;
 static jc2_deferred_evt_t s_def_evts[JC2_DEF_EVT_DEPTH];
 static volatile uint8_t s_def_head = 0u;
 static volatile uint8_t s_def_tail = 0u;
+
+/* Scanner: radio ISR (priority 0) produces, loop context consumes. */
+static jc2_scan_rec_t s_scan_ring[JC2_SCAN_RING_DEPTH];
+static volatile uint8_t s_scan_head = 0u;
+static volatile uint8_t s_scan_tail = 0u;
+static volatile uint32_t s_scan_dropped = 0u;
+static volatile bool s_scan_enabled = false;
+static volatile bool s_scan_report = false;
+static uint32_t s_scan_dwell_us = 0u;
+static uint32_t s_scan_pause_us = 0u;
+static uint32_t s_scan_end_us = 0u;
+static uint8_t s_scan_ch_idx = 0u;
+static uint32_t s_next_scan_us = 0u;
+
+/*
+ * Peers to connect to as soon as they advertise. The CONNECT_IND is built when
+ * the target is armed; the radio ISR only has to send it.
+ */
+typedef struct {
+	volatile bool armed;
+	uint8_t addr_type;
+	uint8_t addr[6];
+	jc2_adv_filter_t filter;
+	uint8_t __attribute__((aligned(4))) pdu[JC2_CIND_LEN];
+} jc2_init_target_t;
+
+static jc2_init_target_t s_targets[JC2_LL_LINKS];
+static uint8_t s_cind_link = 0u;
+static uint32_t s_cind_delay_us = 0u;
 
 static volatile uint8_t s_radio_phase = RPHASE_IDLE;
 static volatile uint8_t s_active_conn_idx = 0u;
@@ -230,7 +283,7 @@ static void post_deferred_disc(uint8_t side, uint8_t reason)
 		return;
 	dslot = s_def_tail & (JC2_DEF_EVT_DEPTH - 1u);
 	s_def_evts[dslot].kind = 2u;
-	s_def_evts[dslot].side = side & 1u;
+	s_def_evts[dslot].side = side & JC2_LINK_MASK;
 	s_def_evts[dslot].addr_type = reason;
 	__DMB();
 	s_def_tail++;
@@ -293,6 +346,7 @@ static void program_radio(uint8_t phy, uint32_t aa, uint32_t crc_init,
 
 static void radio_abort_to_idle(void)
 {
+	NRF_PPI->CHENCLR = JC2_PPI_TXEN_MSK;
 	NRF_RADIO->INTENCLR = 0xFFFFFFFFu;
 	NRF_RADIO->SHORTS = 0u;
 	NRF_TIMER0->INTENCLR = TIMER_INTENCLR_COMPARE1_Msk;
@@ -323,7 +377,24 @@ static uint32_t conn_widen_us(const jc2_ll_conn_t *c)
 
 static uint32_t conn_rx_start_us(const jc2_ll_conn_t *c)
 {
+	/* OpenPuck delta (NOTICE.md item 4): a central transmits first. */
+	if (c->role == JC2_ROLE_MASTER)
+		return c->anchor_us - JC2_MTX_RAMP_US - JC2_MTX_PREP_US;
 	return c->anchor_us - 140u - conn_widen_us(c);
+}
+
+/*
+ * Is it too late to run this event? A peripheral can still catch the tail of
+ * its receive window; a central that transmits late is simply not heard.
+ */
+static bool conn_event_missed(const jc2_ll_conn_t *c, uint32_t now_us)
+{
+	if (c->role == JC2_ROLE_MASTER)
+		return time_before_or_eq(c->anchor_us - JC2_MTX_RAMP_US -
+						 JC2_MTX_MIN_US,
+					 now_us);
+	return time_before_or_eq(c->anchor_us + c->rx_win_extra_us + 80u,
+				 now_us);
 }
 
 static void advance_missed_conn_events(jc2_ll_conn_t *c, uint32_t now_us)
@@ -334,16 +405,20 @@ static void advance_missed_conn_events(jc2_ll_conn_t *c, uint32_t now_us)
 		return;
 	limit_us = c->established ? c->sup_timeout_us : (c->interval_us * 6u);
 	if ((uint32_t)(now_us - c->last_rx_ok_us) >= limit_us) {
+		/* 0x3E: connection failed to be established */
+		uint8_t rsn = (c->role == JC2_ROLE_MASTER && !c->established) ?
+				      0x3Eu :
+				      0x08u;
+
 		c->active = false;
 		s_diags[c->side].disc_cnt++;
-		s_diags[c->side].last_disc_reason = 0x08u;
-		jc2_ll_log_evt(JC2_EVT_DISCONNECTED, c->side, 0x08u);
-		post_deferred_disc(c->side, 0x08u);
+		s_diags[c->side].last_disc_reason = rsn;
+		jc2_ll_log_evt(JC2_EVT_DISCONNECTED, c->side, rsn);
+		post_deferred_disc(c->side, rsn);
 		return;
 	}
 
-	while (time_before_or_eq(c->anchor_us + c->rx_win_extra_us + 80u,
-				 now_us)) {
+	while (conn_event_missed(c, now_us)) {
 		c->anchor_us += c->interval_us;
 		c->event_counter++;
 		c->missed_evts++;
@@ -399,6 +474,57 @@ static void start_conn_event(uint8_t idx)
 	NRF_TIMER0->INTENSET = TIMER_INTENSET_COMPARE1_Msk;
 }
 
+/*
+ * OpenPuck delta (NOTICE.md item 4): one central-role connection event. The
+ * peer predicts our anchors to within a few microseconds, which interrupt
+ * latency would eat, so TIMER0 starts the transmitter itself. The END ->
+ * DISABLE -> RXEN shorts then turn the radio around for the answer.
+ */
+static void start_conn_event_master(uint8_t idx)
+{
+	jc2_ll_conn_t *c = &s_conns[idx];
+	/*
+	 * Sent from a copy: the timer and the shorts run this event even while
+	 * a flash erase stalls the CPU, and the answer then lands where
+	 * PACKETPTR still points. The original may have to be sent again.
+	 */
+	static uint8_t __attribute__((aligned(4))) tx_dma_buf[260];
+	const uint8_t *tx = jc2_ll_master_tx(c);
+	uint32_t txen_us = c->anchor_us - JC2_MTX_RAMP_US;
+
+	s_active_conn_idx = idx;
+	s_last_serviced_idx = idx;
+	s_radio_phase = RPHASE_CONN_MTX;
+
+	program_radio(c->phy_tx, c->access_addr, c->crc_init, c->current_ch);
+	memcpy(tx_dma_buf, tx, (size_t)tx[1] + 2u);
+	NRF_RADIO->PACKETPTR = (uint32_t)tx_dma_buf;
+	NRF_RADIO->EVENTS_ADDRESS = 0;
+	NRF_RADIO->EVENTS_END = 0;
+	NRF_RADIO->EVENTS_READY = 0;
+	NRF_RADIO->EVENTS_DISABLED = 0;
+	NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk |
+			    RADIO_SHORTS_END_DISABLE_Msk |
+			    RADIO_SHORTS_DISABLED_RXEN_Msk;
+	NRF_RADIO->INTENCLR = 0xFFFFFFFFu;
+	NRF_RADIO->INTENSET = RADIO_INTENSET_DISABLED_Msk;
+
+	NRF_TIMER0->INTENCLR = TIMER_INTENCLR_COMPARE0_Msk;
+	NRF_TIMER0->EVENTS_COMPARE[0] = 0;
+	NRF_TIMER0->EVENTS_COMPARE[1] = 0;
+	NRF_TIMER0->CC[1] = txen_us + 2600u;
+	NRF_TIMER0->INTENSET = TIMER_INTENSET_COMPARE1_Msk;
+	NRF_TIMER0->CC[0] = txen_us;
+	NRF_PPI->CHENSET = JC2_PPI_TXEN_MSK;
+	/* A compare value already in the past never matches: start by hand. */
+	if (time_before_or_eq(txen_us, timer_now_us() + 1u) &&
+	    !NRF_TIMER0->EVENTS_COMPARE[0]) {
+		NRF_PPI->CHENCLR = JC2_PPI_TXEN_MSK;
+		if (NRF_RADIO->STATE == RADIO_STATE_STATE_Disabled)
+			NRF_RADIO->TASKS_TXEN = 1;
+	}
+}
+
 static void finish_conn_event_step(jc2_ll_conn_t *c, bool got_crc_ok)
 {
 	jc2_link_diag_t *d = &s_diags[c->side];
@@ -433,6 +559,78 @@ static void finish_conn_event_step(jc2_ll_conn_t *c, bool got_crc_ok)
 	jc2_ll_next_data_channel(c);
 	if (c->active && !c->staged_valid)
 		NVIC_SetPendingIRQ(SWI0_EGU0_IRQn);
+}
+
+/*
+ * OpenPuck delta (NOTICE.md item 4): our packet is out and the shorts are
+ * already ramping the receiver up. PACKETPTR is latched when it starts, one
+ * T_IFS from now.
+ */
+static void handle_radio_conn_mtx_disabled(void)
+{
+	NRF_RADIO->EVENTS_DISABLED = 0;
+	NRF_RADIO->INTENCLR = RADIO_INTENCLR_DISABLED_Msk;
+	NRF_PPI->CHENCLR = JC2_PPI_TXEN_MSK;
+	NRF_TIMER0->EVENTS_COMPARE[0] = 0;
+	s_rx_dma_buf[0] = 0u;
+	s_rx_dma_buf[1] = 0u;
+	NRF_RADIO->PACKETPTR = (uint32_t)s_rx_dma_buf;
+	NRF_RADIO->EVENTS_ADDRESS = 0;
+	NRF_RADIO->EVENTS_END = 0;
+	(void)NRF_RADIO->EVENTS_END;
+	NRF_RADIO->INTENSET = RADIO_INTENSET_END_Msk;
+	/* The answer's access address is due T_IFS + 40 us after our packet. */
+	NRF_TIMER0->EVENTS_COMPARE[1] = 0;
+	NRF_TIMER0->CC[1] = timer_now_us() + 300u;
+	NRF_TIMER0->INTENSET = TIMER_INTENSET_COMPARE1_Msk;
+	s_radio_phase = RPHASE_CONN_MRX;
+}
+
+static void handle_radio_conn_mrx_end(void)
+{
+	jc2_ll_conn_t *c = &s_conns[s_active_conn_idx];
+	bool crc_ok = (NRF_RADIO->CRCSTATUS & 1u) != 0u;
+	uint8_t rx_hdr = s_rx_dma_buf[0];
+	uint8_t rx_len = s_rx_dma_buf[1];
+	bool room = (uint8_t)(s_rx_tail - s_rx_head) < JC2_RX_RING_DEPTH;
+	bool is_new = false;
+	bool term_acked = false;
+
+	radio_abort_to_idle();
+	if (!crc_ok) {
+		s_diags[c->side].mrx_crcfail++;
+		if (c->active)
+			finish_conn_event_step(c, false);
+		schedule_next_timer0();
+		return;
+	}
+
+	c->established = true;
+	c->missed_evts = 0u;
+	c->last_rx_ok_us = timer_now_us();
+
+	jc2_ll_master_rx(c, rx_hdr, rx_len, room, &is_new, &term_acked,
+			 &s_diags[c->side]);
+	if (is_new && rx_len > 0u) {
+		jc2_rx_ring_item_t *it =
+			&s_rx_ring[s_rx_tail & (JC2_RX_RING_DEPTH - 1u)];
+
+		it->side = c->side;
+		it->gen = c->conn_gen;
+		it->hdr = rx_hdr;
+		it->len = rx_len;
+		it->encrypted = c->enc_rx ? 1u : 0u;
+		it->ccm_cnt = c->enc_rx ? c->rx_ccm_cnt++ : 0u;
+		memcpy(it->data, &s_rx_dma_buf[2], rx_len);
+		__DMB();
+		s_rx_tail++;
+		NVIC_SetPendingIRQ(SWI0_EGU0_IRQn);
+	}
+	if (term_acked)
+		post_deferred_disc(c->side, c->terminate_reason);
+	else
+		finish_conn_event_step(c, true);
+	schedule_next_timer0();
 }
 
 static void start_adv_channel_tx(void)
@@ -481,76 +679,277 @@ static void advance_adv_channel(void)
 	}
 }
 
+/*
+ * OpenPuck delta (NOTICE.md item 4): the scanner. A visit listens on one
+ * advertising channel for the dwell time, then gives the radio up for the
+ * pause: short visits spread out disturb rf_link's polling far less than a
+ * sweep over all three channels would.
+ */
+static void end_scan_visit(void)
+{
+	s_scan_ch_idx = (uint8_t)((s_scan_ch_idx + 1u) % 3u);
+	s_next_scan_us = timer_now_us() + s_scan_pause_us;
+}
+
+static void start_scan_rx(void)
+{
+	uint8_t ch = (uint8_t)(37u + s_scan_ch_idx);
+
+	s_radio_phase = RPHASE_SCAN_RX;
+	program_radio(1u, 0x8E89BED6u, 0x555555u, ch);
+	s_rx_dma_buf[0] = 0u;
+	s_rx_dma_buf[1] = 0u;
+	NRF_RADIO->PACKETPTR = (uint32_t)s_rx_dma_buf;
+	NRF_RADIO->EVENTS_ADDRESS = 0;
+	NRF_RADIO->EVENTS_END = 0;
+	NRF_RADIO->EVENTS_READY = 0;
+	NRF_RADIO->EVENTS_DISABLED = 0;
+	/*
+	 * The transmitter ramps up after every packet, because a CONNECT_IND
+	 * has to follow the advert by exactly T_IFS; the END handler has that
+	 * long to decide and either supplies the PDU or stops the ramp-up.
+	 */
+	NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk |
+			    RADIO_SHORTS_END_DISABLE_Msk |
+			    RADIO_SHORTS_DISABLED_TXEN_Msk;
+	NRF_RADIO->INTENCLR = 0xFFFFFFFFu;
+	NRF_RADIO->INTENSET = RADIO_INTENSET_END_Msk;
+
+	NRF_TIMER0->EVENTS_COMPARE[1] = 0;
+	NRF_TIMER0->CC[1] = s_scan_end_us;
+	NRF_TIMER0->INTENSET = TIMER_INTENSET_COMPARE1_Msk;
+	NRF_RADIO->TASKS_RXEN = 1;
+}
+
+static void start_scan_visit(void)
+{
+	s_scan_end_us = timer_now_us() + s_scan_dwell_us;
+	start_scan_rx();
+}
+
+static int match_init_target(uint8_t hdr, const uint8_t *pay, uint8_t len)
+{
+	uint8_t i;
+
+	for (i = 0u; i < JC2_LL_LINKS; i++) {
+		const jc2_init_target_t *t = &s_targets[i];
+
+		if (t->armed && !s_conns[i].active &&
+		    jc2_ll_adv_is_connectable_from(hdr, pay, len, t->addr,
+						   t->addr_type, s_macs[i]) &&
+		    (!t->filter || t->filter(hdr, pay, len)))
+			return i;
+	}
+	return -1;
+}
+
+static const jc2_ll_conn_t *other_master_link(uint8_t link)
+{
+	uint8_t i;
+
+	for (i = 0u; i < JC2_LL_LINKS; i++)
+		if (i != link && s_conns[i].active &&
+		    s_conns[i].role == JC2_ROLE_MASTER)
+			return &s_conns[i];
+	return NULL;
+}
+
+static void handle_radio_scan_rx_end(void)
+{
+	bool crc_ok = (NRF_RADIO->CRCSTATUS & 1u) != 0u;
+	uint8_t hdr = s_rx_dma_buf[0];
+	uint8_t plen = s_rx_dma_buf[1];
+	int link = -1;
+	bool in_time = false;
+
+	NRF_RADIO->EVENTS_END = 0;
+	if (crc_ok && plen <= 37u)
+		link = match_init_target(hdr, &s_rx_dma_buf[2], plen);
+
+	if (link >= 0) {
+		/* T_IFS, then 44 octets on the air at 1 Mbit/s. */
+		uint32_t cind_end = timer_now_us() + 150u + 352u;
+		uint32_t st;
+		uint32_t delay = jc2_ll_first_event_delay(
+			other_master_link((uint8_t)link), cind_end,
+			JC2_MASTER_SPACING_US);
+
+		jc2_ll_cind_set_win_offset(
+			s_targets[link].pdu,
+			(uint16_t)((delay - 1250u - JC2_CIND_WIN_LEAD_US) /
+				   1250u));
+		s_cind_link = (uint8_t)link;
+		s_cind_delay_us = delay;
+		NRF_RADIO->PACKETPTR = (uint32_t)s_targets[link].pdu;
+		NRF_RADIO->EVENTS_READY = 0;
+		(void)NRF_RADIO->EVENTS_READY;
+		st = NRF_RADIO->STATE;
+		/*
+		 * Handled late (interrupts were masked): the transmitter has
+		 * started with the receive buffer, so give this advert up.
+		 */
+		in_time = st != RADIO_STATE_STATE_Tx &&
+			  st != RADIO_STATE_STATE_TxIdle &&
+			  st != RADIO_STATE_STATE_TxDisable;
+	}
+	if (in_time) {
+		NRF_RADIO->INTENSET = RADIO_INTENSET_READY_Msk |
+				      RADIO_INTENSET_END_Msk;
+		s_radio_phase = RPHASE_CIND_TX;
+		NRF_TIMER0->EVENTS_COMPARE[1] = 0;
+		NRF_TIMER0->CC[1] = timer_now_us() + 900u;
+		NRF_TIMER0->INTENSET = TIMER_INTENSET_COMPARE1_Msk;
+		return;
+	}
+
+	radio_abort_to_idle();
+	if (crc_ok && s_scan_report && plen >= 6u && plen <= 37u) {
+		uint8_t used = (uint8_t)(s_scan_head - s_scan_tail);
+
+		if (used < JC2_SCAN_RING_DEPTH) {
+			jc2_scan_rec_t *it =
+				&s_scan_ring[s_scan_head &
+					     (JC2_SCAN_RING_DEPTH - 1u)];
+
+			it->ch = (uint8_t)(37u + s_scan_ch_idx);
+			it->hdr = hdr;
+			it->len = plen;
+			memcpy(it->data, &s_rx_dma_buf[2], plen);
+			__DMB();
+			s_scan_head++;
+		} else {
+			s_scan_dropped++;
+		}
+	}
+	/* Busy air must not end the visit early: use up the dwell time. */
+	if (s_scan_enabled && (int32_t)(s_scan_end_us - timer_now_us()) >= 300)
+		start_scan_rx();
+	else {
+		end_scan_visit();
+		schedule_next_timer0();
+	}
+}
+
+static void handle_radio_cind_tx_end(void)
+{
+	/* ADDRESS was captured 39 octets before the end of the PDU. */
+	uint32_t end_us = NRF_TIMER0->CC[2] + 312u;
+	jc2_init_target_t *t = &s_targets[s_cind_link];
+
+	radio_abort_to_idle();
+	end_scan_visit();
+	/* Disarmed while the PDU was on the air: let the peer time out. */
+	if (t->armed) {
+		t->armed = false;
+		jc2_ll_initiate_commit(&s_conns[s_cind_link], end_us,
+				       end_us + s_cind_delay_us);
+		NVIC_SetPendingIRQ(SWI0_EGU0_IRQn);
+	}
+	schedule_next_timer0();
+}
+
+/*
+ * The connection event to run next: the earliest one, except that among events
+ * overlapping it the link that has missed the most goes first, then the one
+ * served longest ago.
+ */
+static int pick_conn_event(uint32_t *out_start_us)
+{
+	int first = -1;
+	int best = -1;
+	uint32_t first_us = 0u;
+	uint8_t n;
+
+	for (n = 0u; n < JC2_LL_LINKS; n++) {
+		uint32_t t;
+
+		if (!s_conns[n].active)
+			continue;
+		t = conn_rx_start_us(&s_conns[n]);
+		if (first < 0 || (int32_t)(t - first_us) < 0) {
+			first = n;
+			first_us = t;
+		}
+	}
+	if (first < 0)
+		return -1;
+	for (n = 1u; n <= JC2_LL_LINKS; n++) {
+		uint8_t i =
+			(uint8_t)((s_last_serviced_idx + n) & JC2_LINK_MASK);
+
+		if (!s_conns[i].active ||
+		    (int32_t)(conn_rx_start_us(&s_conns[i]) - first_us) >= 950)
+			continue;
+		if (best < 0 ||
+		    s_conns[i].missed_evts > s_conns[best].missed_evts)
+			best = i;
+	}
+	*out_start_us = conn_rx_start_us(&s_conns[best]);
+	return best;
+}
+
 static void schedule_next_timer0(void)
 {
 	uint32_t now_us;
-	bool c0;
-	bool c1;
-	uint32_t t0;
-	uint32_t t1;
-	int pick_conn = -1;
 	uint32_t best_us = 0u;
+	bool have;
+	int pick;
+	uint8_t i;
 
 	if (s_radio_phase != RPHASE_IDLE)
 		return;
 
 	now_us = timer_now_us();
-	advance_missed_conn_events(&s_conns[0], now_us);
-	advance_missed_conn_events(&s_conns[1], now_us);
+	for (i = 0u; i < JC2_LL_LINKS; i++)
+		advance_missed_conn_events(&s_conns[i], now_us);
 
-	c0 = s_conns[0].active;
-	c1 = s_conns[1].active;
-	t0 = c0 ? conn_rx_start_us(&s_conns[0]) : 0u;
-	t1 = c1 ? conn_rx_start_us(&s_conns[1]) : 0u;
-
-	if (c0 && c1) {
-		int32_t diff = (int32_t)(t0 - t1);
-
-		if (diff > -950 && diff < 950) {
-			if (s_conns[0].missed_evts != s_conns[1].missed_evts)
-				pick_conn = (s_conns[0].missed_evts >
-					     s_conns[1].missed_evts) ?
-						    0 :
-						    1;
-			else
-				pick_conn = (int)(s_last_serviced_idx ^ 1u);
-		} else {
-			pick_conn = (diff <= 0) ? 0 : 1;
-		}
-		best_us = (pick_conn == 0) ? t0 : t1;
-	} else if (c0) {
-		pick_conn = 0;
-		best_us = t0;
-	} else if (c1) {
-		pick_conn = 1;
-		best_us = t1;
-	}
-
-	if (pick_conn >= 0 && time_before_or_eq(best_us, now_us + 25u)) {
-		start_conn_event((uint8_t)pick_conn);
+	pick = pick_conn_event(&best_us);
+	have = pick >= 0;
+	if (have && time_before_or_eq(best_us, now_us + 25u)) {
+		if (s_conns[pick].role == JC2_ROLE_MASTER)
+			start_conn_event_master((uint8_t)pick);
+		else
+			start_conn_event((uint8_t)pick);
 		return;
 	}
 
-	if (s_adv_enabled && !(c0 && c1)) {
+	if (s_adv_enabled && !s_conns[s_adv_side & JC2_LINK_MASK].active) {
 		if (time_before_or_eq(s_next_adv_us, now_us + 25u)) {
 			/*
 			 * Only start a ~1.1 ms ADV transaction when no active
 			 * connection event begins within the next 1500 us.
 			 */
-			if (pick_conn < 0 ||
-			    (int32_t)(best_us - now_us) >= 1500) {
+			if (pick < 0 || (int32_t)(best_us - now_us) >= 1500) {
 				start_adv_channel_tx();
 				return;
 			}
 			s_next_adv_us = best_us + 900u;
 		}
-		if (pick_conn < 0 || (int32_t)(s_next_adv_us - best_us) < 0) {
+		if (!have || (int32_t)(s_next_adv_us - best_us) < 0) {
 			best_us = s_next_adv_us;
-			pick_conn = 2;
+			have = true;
 		}
 	}
 
-	if (pick_conn >= 0) {
+	/* OpenPuck delta (NOTICE.md item 4). */
+	if (s_scan_enabled) {
+		if (time_before_or_eq(s_next_scan_us, now_us + 25u)) {
+			/* A last advert and the CONNECT_IND overrun the dwell. */
+			if (!have ||
+			    (int32_t)(best_us - now_us) >=
+				    (int32_t)(s_scan_dwell_us + 900u)) {
+				start_scan_visit();
+				return;
+			}
+			s_next_scan_us = best_us + 900u;
+		}
+		if (!have || (int32_t)(s_next_scan_us - best_us) < 0) {
+			best_us = s_next_scan_us;
+			have = true;
+		}
+	}
+
+	if (have) {
 		if (time_before_or_eq(best_us, now_us + 15u))
 			best_us = now_us + 15u;
 		NRF_TIMER0->EVENTS_COMPARE[0] = 0;
@@ -582,6 +981,41 @@ void jc2_nrf52_timer0_isr(void)
 			radio_abort_to_idle();
 			if (c->active)
 				finish_conn_event_step(c, false);
+			schedule_next_timer0();
+			return;
+		}
+
+		/*
+		 * OpenPuck delta (NOTICE.md item 4): central-role timeouts. A
+		 * packet whose access address already matched is let finish,
+		 * once -- clearing ADDRESS makes the next timeout final.
+		 */
+		if ((s_radio_phase == RPHASE_CONN_MRX ||
+		     s_radio_phase == RPHASE_SCAN_RX) &&
+		    NRF_RADIO->EVENTS_ADDRESS) {
+			NRF_RADIO->EVENTS_ADDRESS = 0;
+			NRF_TIMER0->CC[1] = timer_now_us() +
+					    (s_radio_phase == RPHASE_CONN_MRX ?
+						     2400u :
+						     400u);
+			NRF_TIMER0->INTENSET = TIMER_INTENSET_COMPARE1_Msk;
+			return;
+		}
+		if (s_radio_phase == RPHASE_CONN_MTX ||
+		    s_radio_phase == RPHASE_CONN_MRX) {
+			jc2_ll_conn_t *c = &s_conns[s_active_conn_idx];
+
+			s_diags[c->side].mrx_noend++;
+			radio_abort_to_idle();
+			if (c->active)
+				finish_conn_event_step(c, false);
+			schedule_next_timer0();
+			return;
+		}
+		if (s_radio_phase == RPHASE_SCAN_RX ||
+		    s_radio_phase == RPHASE_CIND_TX) {
+			radio_abort_to_idle();
+			end_scan_visit();
 			schedule_next_timer0();
 			return;
 		}
@@ -728,7 +1162,7 @@ static void handle_radio_adv_rx_end(void)
 	uint8_t plen = s_rx_dma_buf[1];
 	uint8_t ptype = (uint8_t)(hdr & 0x0Fu);
 	uint8_t rx_add = (uint8_t)((hdr >> 7) & 1u);
-	const uint8_t *my_mac = s_macs[s_adv_side & 1u];
+	const uint8_t *my_mac = s_macs[s_adv_side & JC2_LINK_MASK];
 	uint8_t my_add = s_adv_txadd ? 1u : 0u;
 
 	NRF_RADIO->EVENTS_END = 0;
@@ -753,7 +1187,7 @@ static void handle_radio_adv_rx_end(void)
 	/* CONNECT_IND (0x05): len = 34, AdvA at [8..13] matches our MAC. */
 	if (crc_ok && ptype == 0x05u && plen == 34u && rx_add == my_add &&
 	    memcmp(&s_rx_dma_buf[8], my_mac, 6) == 0) {
-		uint8_t side = s_adv_side & 1u;
+		uint8_t side = s_adv_side & JC2_LINK_MASK;
 		uint32_t addr_ts = NRF_TIMER0->CC[2];
 		uint32_t conn_end_us = addr_ts + 307u;
 
@@ -794,6 +1228,30 @@ void jc2_nrf52_radio_isr(void)
 
 	if (phase == RPHASE_CONN_RX && NRF_RADIO->EVENTS_END) {
 		handle_radio_conn_rx_end();
+		return;
+	}
+
+	/* OpenPuck delta (NOTICE.md item 4): central-role phases. */
+	if (phase == RPHASE_CIND_TX && NRF_RADIO->EVENTS_READY) {
+		/* Keep the shorts from starting a second transmission. */
+		NRF_RADIO->EVENTS_READY = 0;
+		NRF_RADIO->SHORTS = RADIO_SHORTS_END_DISABLE_Msk;
+		return;
+	}
+	if (phase == RPHASE_CIND_TX && NRF_RADIO->EVENTS_END) {
+		handle_radio_cind_tx_end();
+		return;
+	}
+	if (phase == RPHASE_CONN_MTX && NRF_RADIO->EVENTS_DISABLED) {
+		handle_radio_conn_mtx_disabled();
+		return;
+	}
+	if (phase == RPHASE_CONN_MRX && NRF_RADIO->EVENTS_END) {
+		handle_radio_conn_mrx_end();
+		return;
+	}
+	if (phase == RPHASE_SCAN_RX && NRF_RADIO->EVENTS_END) {
+		handle_radio_scan_rx_end();
 		return;
 	}
 
@@ -906,6 +1364,14 @@ void jc2_nrf52_radio_isr(void)
  * Executed exclusively inside priority-2 SWI0_EGU0_IRQHandler so NVIC pending
  * latching prevents lost wakeups while priority-0 radio IRQs stay unmasked.
  */
+/* The callbacks belong to the Joy-Con 2 device; central links are polled. */
+static const jc2_ll_callbacks_t *link_cbs(uint8_t link)
+{
+	static const jc2_ll_callbacks_t none;
+
+	return link < JC2_MAX_LINKS ? &s_cbs : &none;
+}
+
 void jc2_nrf52_swi0_isr(void)
 {
 	uint8_t s;
@@ -916,6 +1382,8 @@ void jc2_nrf52_swi0_isr(void)
 
 		__DMB();
 		s_def_head++;
+		if (ev.side >= JC2_MAX_LINKS)
+			continue;
 		if (ev.kind == 1u && s_cbs.on_connected)
 			s_cbs.on_connected(ev.side, ev.peer, ev.addr_type,
 					   s_cbs.user_ctx);
@@ -932,16 +1400,22 @@ void jc2_nrf52_swi0_isr(void)
 		__DMB();
 		s_rx_head++;
 
-		c = &s_conns[it.side & 1u];
+		c = &s_conns[it.side & JC2_LINK_MASK];
 		if (!c->active || c->conn_gen != it.gen)
 			continue;
 
 		if (it.encrypted) {
 			uint8_t pt[251];
 
+			/*
+			 * OpenPuck delta (NOTICE.md item 4): the direction bit
+			 * follows the role -- inbound PDUs come from the peer's
+			 * TX, which is master->slave only when we are the
+			 * slave.
+			 */
 			if (!jc2_ble_ccm_decrypt(c->sk_be, c->iv, it.ccm_cnt,
-						 true, it.hdr, it.data, it.len,
-						 pt)) {
+						 c->role == JC2_ROLE_SLAVE,
+						 it.hdr, it.data, it.len, pt)) {
 				uint32_t pm = __get_PRIMASK();
 
 				__disable_irq();
@@ -953,25 +1427,28 @@ void jc2_nrf52_swi0_isr(void)
 				s_diags[c->side].last_disc_reason = 0x3Du;
 				jc2_ll_log_evt(JC2_EVT_DISCONNECTED, c->side,
 					       0x3Du);
-				if (s_cbs.on_disconnected)
+				if (c->side < JC2_MAX_LINKS &&
+				    s_cbs.on_disconnected)
 					s_cbs.on_disconnected(c->side, 0x3Du,
 							      s_cbs.user_ctx);
 				continue;
 			}
 			jc2_ll_process_rx_pdu(c, it.hdr, pt,
 					      (uint8_t)(it.len - 4u),
-					      &s_diags[c->side], &s_cbs);
+					      &s_diags[c->side],
+					      link_cbs(c->side));
 		} else {
 			jc2_ll_process_rx_pdu(c, it.hdr, it.data, it.len,
-					      &s_diags[c->side], &s_cbs);
+					      &s_diags[c->side],
+					      link_cbs(c->side));
 		}
 	}
 
-	for (s = 0u; s < JC2_MAX_LINKS; s++) {
+	for (s = 0u; s < JC2_LL_LINKS; s++) {
 		jc2_ll_conn_t *c = &s_conns[s];
 
 		if (c->active && !c->staged_valid)
-			(void)jc2_ll_stage_next_tx(c, &s_cbs);
+			(void)jc2_ll_stage_next_tx(c, link_cbs(s));
 	}
 }
 
@@ -1048,6 +1525,12 @@ void jc2_ll_init(const jc2_ll_callbacks_t *cbs)
 	s_rx_tail = 0u;
 	s_def_head = 0u;
 	s_def_tail = 0u;
+	s_scan_head = 0u;
+	s_scan_tail = 0u;
+	s_scan_dropped = 0u;
+	s_scan_enabled = false;
+	s_scan_ch_idx = 0u;
+	memset(s_targets, 0, sizeof(s_targets));
 	s_radio_phase = RPHASE_IDLE;
 	s_adv_enabled = false;
 
@@ -1105,7 +1588,7 @@ void jc2_ll_init(const jc2_ll_callbacks_t *cbs)
 void jc2_ll_set_mac(uint8_t side, const uint8_t mac_le[6])
 {
 	if (mac_le)
-		memcpy(s_macs[side & 1u], mac_le, 6);
+		memcpy(s_macs[side & JC2_LINK_MASK], mac_le, 6);
 }
 
 void jc2_ll_start_adv(uint8_t side, const uint8_t *adv_data, uint8_t adv_len,
@@ -1117,7 +1600,7 @@ void jc2_ll_start_adv(uint8_t side, const uint8_t *adv_data, uint8_t adv_len,
 		adv_len = 31u;
 	if (scan_rsp_len > 31u)
 		scan_rsp_len = 31u;
-	side &= 1u;
+	side &= JC2_LINK_MASK;
 
 	pm = __get_PRIMASK();
 	__disable_irq();
@@ -1179,19 +1662,19 @@ uint8_t jc2_ll_adv_side(void)
 
 bool jc2_ll_is_connected(uint8_t side)
 {
-	return s_conns[side & 1u].active;
+	return s_conns[side & JC2_LINK_MASK].active;
 }
 
 bool jc2_ll_is_secured(uint8_t side)
 {
-	const jc2_ll_conn_t *c = &s_conns[side & 1u];
+	const jc2_ll_conn_t *c = &s_conns[side & JC2_LINK_MASK];
 
 	return c->active && c->secured;
 }
 
 uint16_t jc2_ll_get_cccd(uint8_t side, uint16_t cccd_handle)
 {
-	const jc2_ll_conn_t *c = &s_conns[side & 1u];
+	const jc2_ll_conn_t *c = &s_conns[side & JC2_LINK_MASK];
 
 	if (!c->active)
 		return 0u;
@@ -1212,14 +1695,14 @@ uint16_t jc2_ll_get_cccd(uint8_t side, uint16_t cccd_handle)
 
 uint16_t jc2_ll_get_mtu(uint8_t side)
 {
-	const jc2_ll_conn_t *c = &s_conns[side & 1u];
+	const jc2_ll_conn_t *c = &s_conns[side & JC2_LINK_MASK];
 
 	return c->active ? c->mtu : 0u;
 }
 
 uint8_t jc2_ll_tx_queue_depth(uint8_t side)
 {
-	const jc2_ll_conn_t *c = &s_conns[side & 1u];
+	const jc2_ll_conn_t *c = &s_conns[side & JC2_LINK_MASK];
 
 	if (!c->active)
 		return 0u;
@@ -1233,7 +1716,7 @@ bool jc2_ll_notify(uint8_t side, uint16_t val_handle, const uint8_t *data,
 	uint32_t prev_bp;
 	bool ok;
 
-	side &= 1u;
+	side &= JC2_LINK_MASK;
 	prev_bp = mask_swi();
 	ok = jc2_ll_enqueue_att_ntf(&s_conns[side], val_handle, data, len,
 				    is_input_hvn);
@@ -1250,7 +1733,7 @@ void jc2_ll_disconnect(uint8_t side, uint8_t reason)
 	uint32_t prev_bp;
 	jc2_ll_conn_t *c;
 
-	side &= 1u;
+	side &= JC2_LINK_MASK;
 	prev_bp = mask_swi();
 	c = &s_conns[side];
 	if (c->active && !c->terminate_pending) {
@@ -1295,7 +1778,7 @@ bool jc2_ll_send_l2cap(uint8_t side, uint16_t cid, const uint8_t *data,
 	uint32_t prev_bp;
 	bool ok;
 
-	side &= 1u;
+	side &= JC2_LINK_MASK;
 	prev_bp = mask_swi();
 	ok = s_conns[side].active &&
 	     jc2_ll_enqueue_l2cap(&s_conns[side], cid, data, len, false);
@@ -1312,13 +1795,15 @@ void jc2_ll_drop(uint8_t side)
 
 	if (!s_ll_hw_started)
 		return;
-	side &= 1u;
+	side &= JC2_LINK_MASK;
 	prev_bp = mask_swi();
 	pm = __get_PRIMASK();
 	__disable_irq();
 	if (s_conns[side].active) {
 		if ((s_radio_phase == RPHASE_CONN_RX ||
-		     s_radio_phase == RPHASE_CONN_TX) &&
+		     s_radio_phase == RPHASE_CONN_TX ||
+		     s_radio_phase == RPHASE_CONN_MTX ||
+		     s_radio_phase == RPHASE_CONN_MRX) &&
 		    s_active_conn_idx == side)
 			radio_abort_to_idle();
 		s_conns[side].active = false;
@@ -1333,6 +1818,127 @@ void jc2_ll_drop(uint8_t side)
 	unmask_swi(prev_bp);
 }
 
+/* OpenPuck delta (NOTICE.md item 4): central-role API, see jc2_ll.h. */
+void jc2_ll_scan_start(uint32_t dwell_us, uint32_t pause_us, bool report)
+{
+	uint32_t pm = __get_PRIMASK();
+
+	__disable_irq();
+	if (s_ll_hw_started) {
+		s_scan_dwell_us = dwell_us;
+		s_scan_pause_us = pause_us;
+		s_scan_report = report;
+		if (!s_scan_enabled) {
+			s_scan_enabled = true;
+			s_next_scan_us = timer_now_us() + 80u;
+		}
+		schedule_next_timer0();
+	}
+	if (!pm)
+		__enable_irq();
+}
+
+void jc2_ll_scan_stop(void)
+{
+	uint32_t pm = __get_PRIMASK();
+
+	__disable_irq();
+	s_scan_enabled = false;
+	s_scan_report = false;
+	s_scan_tail = s_scan_head;
+	if (s_radio_phase == RPHASE_SCAN_RX || s_radio_phase == RPHASE_CIND_TX)
+		radio_abort_to_idle();
+	if (s_ll_hw_started)
+		schedule_next_timer0();
+	if (!pm)
+		__enable_irq();
+}
+
+bool jc2_ll_scan_active(void)
+{
+	return s_scan_enabled;
+}
+
+bool jc2_ll_scan_pop(jc2_scan_rec_t *out)
+{
+	if (!out || s_scan_tail == s_scan_head)
+		return false;
+	*out = s_scan_ring[s_scan_tail & (JC2_SCAN_RING_DEPTH - 1u)];
+	__DMB();
+	s_scan_tail++;
+	return true;
+}
+
+bool jc2_ll_connect_arm(uint8_t link, const uint8_t peer_addr[6],
+			uint8_t peer_addr_type, uint16_t interval_125,
+			uint16_t latency, uint16_t timeout_10ms)
+{
+	jc2_init_target_t *t;
+	bool ok;
+
+	link &= JC2_LINK_MASK;
+	t = &s_targets[link];
+	if (!s_ll_hw_started || !peer_addr || t->armed || s_conns[link].active)
+		return false;
+	/* A CONNECT_IND from a disarmed attempt may still be on the air. */
+	if (s_radio_phase == RPHASE_CIND_TX && s_cind_link == link)
+		return false;
+	ok = jc2_ll_initiate_prepare(&s_conns[link], link, s_macs[link], 0u,
+				     peer_addr, peer_addr_type, interval_125,
+				     latency, timeout_10ms, t->pdu,
+				     &s_diags[link]);
+	if (!ok)
+		return false;
+	memcpy(t->addr, peer_addr, 6);
+	t->addr_type = peer_addr_type & 1u;
+	__DMB();
+	t->armed = true;
+	return true;
+}
+
+void jc2_ll_set_connect_filter(uint8_t link, jc2_adv_filter_t filter)
+{
+	s_targets[link & JC2_LINK_MASK].filter = filter;
+}
+
+void jc2_ll_connect_disarm(uint8_t link)
+{
+	s_targets[link & JC2_LINK_MASK].armed = false;
+	__DMB();
+}
+
+bool jc2_ll_connect_armed(uint8_t link)
+{
+	return s_targets[link & JC2_LINK_MASK].armed;
+}
+
+bool jc2_ll_is_established(uint8_t link)
+{
+	const jc2_ll_conn_t *c = &s_conns[link & JC2_LINK_MASK];
+
+	return c->active && c->established;
+}
+
+bool jc2_ll_start_enc(uint8_t link, const uint8_t ltk_le[16],
+		      const uint8_t rand[8], uint16_t ediv)
+{
+	uint32_t prev_bp;
+	bool ok;
+
+	link &= JC2_LINK_MASK;
+	prev_bp = mask_swi();
+	ok = jc2_ll_enc_start(&s_conns[link], ltk_le, rand, ediv);
+	if (ok)
+		NVIC_SetPendingIRQ(SWI0_EGU0_IRQn);
+	unmask_swi(prev_bp);
+	return ok;
+}
+
+uint8_t jc2_ll_enc_error(uint8_t link)
+{
+	return s_conns[link & JC2_LINK_MASK].enc_error;
+}
+
 void jc2_ll_poll(void)
 {
 	uint32_t now_us;
@@ -1345,7 +1951,7 @@ void jc2_ll_poll(void)
 
 	now_us = timer_now_us();
 	need_swi = (s_def_head != s_def_tail) || (s_rx_head != s_rx_tail);
-	for (s = 0u; s < JC2_MAX_LINKS; s++) {
+	for (s = 0u; s < JC2_LL_LINKS; s++) {
 		jc2_ll_conn_t *c = &s_conns[s];
 
 		if (c->active) {
@@ -1408,7 +2014,7 @@ uint32_t jc2_ll_remaining_gap_us(void)
 	pm = __get_PRIMASK();
 	__disable_irq();
 	now_us = timer_now_us();
-	for (i = 0u; i < JC2_MAX_LINKS; i++) {
+	for (i = 0u; i < JC2_LL_LINKS; i++) {
 		int32_t dt;
 
 		if (!s_conns[i].active)
@@ -1443,7 +2049,7 @@ bool jc2_ll_acquire_gap(uint32_t min_free_us)
 		return false;
 	}
 	now_us = timer_now_us();
-	for (i = 0u; i < JC2_MAX_LINKS; i++) {
+	for (i = 0u; i < JC2_LL_LINKS; i++) {
 		uint32_t rx_s;
 
 		if (!s_conns[i].active)
@@ -1457,6 +2063,7 @@ bool jc2_ll_acquire_gap(uint32_t min_free_us)
 		}
 	}
 	s_radio_phase = RPHASE_GAP_BUSY;
+	NRF_PPI->CHENCLR = JC2_PPI_TXEN_MSK;
 	NRF_RADIO->INTENCLR = 0xFFFFFFFFu;
 	NRF_TIMER0->INTENCLR = TIMER_INTENCLR_COMPARE0_Msk |
 			       TIMER_INTENCLR_COMPARE1_Msk;
@@ -1509,6 +2116,8 @@ void jc2_ll_release_gap(void)
 		now_us = timer_now_us();
 		if (s_adv_enabled && time_before_or_eq(s_next_adv_us, now_us))
 			s_next_adv_us = now_us + 60u;
+		if (s_scan_enabled && time_before_or_eq(s_next_scan_us, now_us))
+			s_next_scan_us = now_us + 60u;
 		schedule_next_timer0();
 	}
 	if (!pm)
@@ -1517,7 +2126,7 @@ void jc2_ll_release_gap(void)
 
 const jc2_link_diag_t *jc2_ll_get_diag(uint8_t side)
 {
-	return &s_diags[side & 1u];
+	return &s_diags[side & JC2_LINK_MASK];
 }
 
 void jc2_ll_get_gap_stats(jc2_gap_stats_t *out, bool reset)

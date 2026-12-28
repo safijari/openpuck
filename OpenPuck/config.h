@@ -221,6 +221,11 @@ extern uint8_t g_swWakeEn;
 // Persisted in the Cfg tail. Console "BLECON <0|1>" / WebUSB field 105.
 extern uint8_t g_bleConsoleEn;
 
+// Xbox-controller-over-BLE auto-reconnect (xbox_link.h). On by default: a
+// bonded pad is scanned for again after a drop or a reboot. Persisted in the
+// Cfg tail. WebUSB field 107.
+extern uint8_t g_xbtAuto;
+
 // RF poll cadence: 250 Hz (4000 us) -- matches the real Valve puck's rate. The controller does NOT stream
 // on its own; the puck POLLS (short frame) and the controller auto-ACKs one input frame per poll (RE air
 // capture, nrf-sniffer HANDOFF.md), and it stuffs fresh IMU into every report, so the DELIVERED report
