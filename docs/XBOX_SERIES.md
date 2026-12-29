@@ -73,7 +73,7 @@ details.
    LED: blinking means the controller was found and is starting, solid means
    it is started (its Xbox button lights up).
 3. In Steam mode, open the WebUSB panel and select **Xbox Series (auth pad)**.
-   Like the other console modes, the panel can't reach the puck in mode 15.
+   In mode 15 the panel reaches the puck only over Bluetooth.
    Back-4 + A returns to Steam mode for one boot. With a paired controller the
    puck boots into mode 15 by itself.
 4. The XIAO nRF52840's RGB LED shows the mode-15 state:
@@ -99,9 +99,8 @@ details.
   command.
 - Switching the Steam Controller on starts the console, from 3 s after the
   console switched it off. If it is still on, or was told to stay on through standby
-  (serial console option), hold Steam for about a second instead. Both use USB remote wakeup, so the
-  console must keep the port powered: choose **Sleep**, not **Shutdown (energy
-  saving)**, in its power options.
+  (serial console option), hold Steam for about a second instead. Both use USB
+  remote wakeup.
 
 ## Settings (WebUSB panel)
 
@@ -157,8 +156,10 @@ puck is never sent an opcode it doesn't parse.
 | `0x26` | `[op][field][value]` | set one setting (`field` `0xFF` restores all defaults) |
 | `0x27` | `[op]` | read the settings |
 | `0x28` | `[op][cmd]` | bridge command: 1 status now, 2 RP2040 bootloader, 3 restart controller |
+| `0x29` | `[op][since u16]` | read the event log from entry `since` on, over Bluetooth only |
 
-Each one is answered by `[0xAE][len]` followed by:
+`0x29` is answered by `[0xAF][len][next u16][first u16][now ms u32]`, then
+`[ms u32][event][arg]` per entry (`OpenPuck/xs_log.h`). The others are answered by `[0xAE][len]` followed by:
 
 - `[version][count][count setting bytes]`;
 - `[bridgeAlive][hostFlags][padVid u16][padPid u16][badFrames u32]`;
@@ -175,15 +176,15 @@ Each one is answered by `[0xAE][len]` followed by:
 
 The field numbers are `XsField` in `OpenPuck/src/seriouspuck/xs_settings.hpp`.
 
-Opcodes `0x26..0x28` and the `0xAE` frame exist only in the SeriousPuck XS build. Upstream
+Opcodes `0x26..0x29` and the `0xAE` / `0xAF` frames exist only in the SeriousPuck XS build. Upstream
 OpenPuck could assign the same numbers to something else, so they would need agreeing on before
 this mode is proposed upstream.
 
 ## Status / limits
 
-- Builds, host unit tests pass. The auth relay was tested on an Xbox Series
-  with a GP2040-CE prototype. This OpenPuck integration has not yet been
-  tested on a console.
+- Tested on an Xbox Series console: authentication, input, the Guide button,
+  switching the console off, and starting it with the Steam Controller.
+- Not tested: Xbox One consoles, S140 6.x bootloaders.
 - Only controllers with the Xbox One interface (`FF/47/D0`) are picked up.
   Xbox 360 controllers and third-party pads without Microsoft's auth chip
   can't authenticate.
