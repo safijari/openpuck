@@ -38,22 +38,28 @@ void psPadClickEdge(uint8_t slot, bool pressed)
 
 void psNeutralCalib(uint8_t *buf)
 {
-	// Payload offsets = kernel buf[] index minus 1. buf[0..5] gyro bias stays zero (caller memset). Symmetric
-	// ranges -> non-zero divisors on the host.
+	// Payload offsets = kernel buf[] index minus 1. buf[0..5] gyro bias stays zero (caller memset).
+	// Symmetric ranges -> non-zero divisors on the host.
 	le16(buf + 6, 2844);
 	le16(buf + 8, -2844); // gyro pitch +/-
 	le16(buf + 10, 2844);
 	le16(buf + 12, -2844); // gyro yaw +/-
 	le16(buf + 14, 2844);
 	le16(buf + 16, -2844); // gyro roll +/-
-	le16(buf + 18, 2844);
-	le16(buf + 20, 2844); // gyro speed +/- (sum != 0)
-	le16(buf + 22, 8192);
-	le16(buf + 24, -8192); // accel X +/-
-	le16(buf + 26, 8192);
-	le16(buf + 28, -8192); // accel Y +/-
-	le16(buf + 30, 8192);
-	le16(buf + 32, -8192); // accel Z +/-
+	// Gyro speed ±: host factor = (speed_plus + speed_minus) * 1024 / (|plus| + |minus|).
+	// 347 * 1024 / 5688 = 62.47  ->  1024 / 62.47 = 16.39 raw counts per deg/s.
+	// The SC2 gyro is 16.384 counts per deg/s (16-bit over ±2000 dps). Was 2844/2844 -> 1024,
+	// i.e. it told the host that one raw count was one whole deg/s: 16x too fast.
+	le16(buf + 18, 173);
+	le16(buf + 20, 174);
+	// Accel: SC2 is 16384 counts/g, DS4/DualSense are 8192/g -> range 32768 -> factor 0.5.
+	// (Was ±8192 -> range 16384 -> factor 1.0: gravity read as 2 g.)
+	le16(buf + 22, 16384);
+	le16(buf + 24, -16384); // accel X +/-
+	le16(buf + 26, 16384);
+	le16(buf + 28, -16384); // accel Y +/-
+	le16(buf + 30, 16384);
+	le16(buf + 32, -16384); // accel Z +/-
 }
 
 uint8_t swStick(int16_t v, bool invert)
