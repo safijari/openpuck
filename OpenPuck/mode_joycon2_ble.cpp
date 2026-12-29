@@ -4,6 +4,7 @@
 #include "config.h"
 #include "gamepad_util.h"
 #include "jc2_esb_coex.h"
+#include "jc2_wake.h"
 #include "rf_link.h"
 #include "src/libjoycon2/jc2_ll.h"
 #include "triton.h"
@@ -34,6 +35,8 @@ static unsigned long s_last_stream_ms = 0u;
 static unsigned long s_lr_hold_start_ms = 0u;
 static unsigned long s_pair_chord_start_ms = 0u;
 static bool s_pair_chord_fired = false;
+static unsigned long s_qam_wake_hold_ms = 0u;
+static unsigned long s_wake_armed_ms = 0u;
 
 static bool save_bond_fs(const jc2_bond_t *bond, void *ctx)
 {
@@ -270,6 +273,15 @@ void jc2PulseGripLR(uint32_t duration_ms)
 #endif
 }
 
+bool jc2ModeWakeArmed()
+{
+#if !defined(OPK_HOST_TEST)
+	return jc2_is_started(&s_jc2) && s_jc2.wake_pending;
+#else
+	return false;
+#endif
+}
+
 #if !defined(OPK_HOST_TEST)
 static void print_ble_status(void)
 {
@@ -396,6 +408,32 @@ void JoyCon2BleController::task()
 	} else {
 		s_pair_chord_start_ms = 0u;
 		s_pair_chord_fired = false;
+	}
+
+	// QAM (3-dot) hold arms the console wake byte in THIS mode's own reconnect
+	// advert: once the console sleeps and drops the link, the plain 0x00
+	// reconnect advert does not wake a sleeping Switch 2 -- 0x81 does
+	// (pair-raught's wake macro, minus the excursion: BLE already owns the
+	// radio here). Disarm on reconnect or give-up; a standing 0x81 would wake
+	// the console the instant it sleeps again. If host-sleep autopower-off
+	// turned the controller off first, the Steam-button power-on + re-link is
+	// the prerequisite (see the g_suspendOff trade-off in haptics.h).
+	bool ble_connected = jc2_ll_is_connected(JC2_SIDE_RIGHT) ||
+			     jc2_ll_is_connected(JC2_SIDE_LEFT);
+	if (s_jc2.wake_pending) {
+		if (ble_connected || (unsigned long)(now - s_wake_armed_ms) >=
+					     JC2_WAKE_GIVEUP_MS)
+			jc2_request_wake(&s_jc2, false, (uint32_t)now);
+	} else if (!ble_connected && g_swWakeEn && (raw_in.buttons & TB_QAM)) {
+		if (s_qam_wake_hold_ms == 0u)
+			s_qam_wake_hold_ms = now;
+		else if ((unsigned long)(now - s_qam_wake_hold_ms) >=
+			 JC2_WAKE_HOLD_MS) {
+			jc2_request_wake(&s_jc2, true, (uint32_t)now);
+			s_wake_armed_ms = now;
+		}
+	} else {
+		s_qam_wake_hold_ms = 0u;
 	}
 
 	// Route whichever trackpad is configured as PS_MOUSE into optical mouse.

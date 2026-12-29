@@ -68,6 +68,9 @@ static volatile bool s_adv_enabled = false;
 static volatile uint8_t s_adv_side = 0u;
 static uint8_t s_adv_ch_idx = 0u;
 static uint32_t s_next_adv_us = 0u;
+#define JC2_ADV_INTERVAL_DEFAULT_US 18500u
+static uint32_t s_adv_interval_us = JC2_ADV_INTERVAL_DEFAULT_US;
+static uint8_t s_adv_txadd = 0u;
 static uint8_t __attribute__((aligned(4))) s_adv_ind_pdu[42];
 static uint8_t __attribute__((aligned(4))) s_scan_rsp_pdu[42];
 static uint8_t __attribute__((aligned(4))) s_rx_dma_buf[260];
@@ -465,8 +468,16 @@ static void advance_adv_channel(void)
 	if (s_adv_ch_idx < 3u) {
 		s_next_adv_us = now_us + 120u;
 	} else {
+		uint32_t wait_us = s_adv_interval_us;
+
+		/* advDelay, 0..8.2 ms; the Joy-Con 2 cadence stays fixed. */
+		if (wait_us != JC2_ADV_INTERVAL_DEFAULT_US) {
+			s_rng_fallback =
+				s_rng_fallback * 1664525u + 1013904223u;
+			wait_us += s_rng_fallback >> 19;
+		}
 		s_adv_ch_idx = 0u;
-		s_next_adv_us = now_us + 18500u;
+		s_next_adv_us = now_us + wait_us;
 	}
 }
 
@@ -718,11 +729,12 @@ static void handle_radio_adv_rx_end(void)
 	uint8_t ptype = (uint8_t)(hdr & 0x0Fu);
 	uint8_t rx_add = (uint8_t)((hdr >> 7) & 1u);
 	const uint8_t *my_mac = s_macs[s_adv_side & 1u];
+	uint8_t my_add = s_adv_txadd ? 1u : 0u;
 
 	NRF_RADIO->EVENTS_END = 0;
 
 	/* SCAN_REQ (0x03): len = 12, AdvA at [8..13] matches our MAC. */
-	if (crc_ok && ptype == 0x03u && plen == 12u && rx_add == 0u &&
+	if (crc_ok && ptype == 0x03u && plen == 12u && rx_add == my_add &&
 	    s_scan_rsp_pdu[1] >= 6u &&
 	    memcmp(&s_rx_dma_buf[8], my_mac, 6) == 0) {
 		NRF_RADIO->PACKETPTR = (uint32_t)s_scan_rsp_pdu;
@@ -739,7 +751,7 @@ static void handle_radio_adv_rx_end(void)
 	radio_abort_to_idle();
 
 	/* CONNECT_IND (0x05): len = 34, AdvA at [8..13] matches our MAC. */
-	if (crc_ok && ptype == 0x05u && plen == 34u && rx_add == 0u &&
+	if (crc_ok && ptype == 0x05u && plen == 34u && rx_add == my_add &&
 	    memcmp(&s_rx_dma_buf[8], my_mac, 6) == 0) {
 		uint8_t side = s_adv_side & 1u;
 		uint32_t addr_ts = NRF_TIMER0->CC[2];
@@ -1120,14 +1132,14 @@ void jc2_ll_start_adv(uint8_t side, const uint8_t *adv_data, uint8_t adv_len,
 	 * c->csa2 handling in jc2_ll_accept_connect_ind() per Core Spec
 	 * Vol 6 Part B 4.5.8).
 	 */
-	s_adv_ind_pdu[0] = 0x20u;
+	s_adv_ind_pdu[0] = 0x20u | s_adv_txadd;
 	s_adv_ind_pdu[1] = (uint8_t)(6u + adv_len);
 	memcpy(&s_adv_ind_pdu[2], s_macs[side], 6);
 	if (adv_len > 0u && adv_data)
 		memcpy(&s_adv_ind_pdu[8], adv_data, adv_len);
 
 	/* SCAN_RSP, Public TxAdd=0. */
-	s_scan_rsp_pdu[0] = 0x04u;
+	s_scan_rsp_pdu[0] = 0x04u | s_adv_txadd;
 	s_scan_rsp_pdu[1] = (uint8_t)(6u + scan_rsp_len);
 	memcpy(&s_scan_rsp_pdu[2], s_macs[side], 6);
 	if (scan_rsp_len > 0u && scan_rsp)
@@ -1262,6 +1274,62 @@ void jc2_ll_disconnect(uint8_t side, uint8_t reason)
 			jc2_ll_log_evt(JC2_EVT_DISCONNECTED, side, reason);
 		}
 	}
+	unmask_swi(prev_bp);
+}
+
+void jc2_ll_set_adv_params(bool random_addr, uint32_t interval_us)
+{
+	uint32_t pm = __get_PRIMASK();
+
+	__disable_irq();
+	s_adv_txadd = random_addr ? 0x40u : 0u;
+	s_adv_interval_us = interval_us ? interval_us :
+					  JC2_ADV_INTERVAL_DEFAULT_US;
+	if (!pm)
+		__enable_irq();
+}
+
+bool jc2_ll_send_l2cap(uint8_t side, uint16_t cid, const uint8_t *data,
+		       uint16_t len)
+{
+	uint32_t prev_bp;
+	bool ok;
+
+	side &= 1u;
+	prev_bp = mask_swi();
+	ok = s_conns[side].active &&
+	     jc2_ll_enqueue_l2cap(&s_conns[side], cid, data, len, false);
+	if (ok && !s_conns[side].staged_valid)
+		NVIC_SetPendingIRQ(SWI0_EGU0_IRQn);
+	unmask_swi(prev_bp);
+	return ok;
+}
+
+void jc2_ll_drop(uint8_t side)
+{
+	uint32_t prev_bp;
+	uint32_t pm;
+
+	if (!s_ll_hw_started)
+		return;
+	side &= 1u;
+	prev_bp = mask_swi();
+	pm = __get_PRIMASK();
+	__disable_irq();
+	if (s_conns[side].active) {
+		if ((s_radio_phase == RPHASE_CONN_RX ||
+		     s_radio_phase == RPHASE_CONN_TX) &&
+		    s_active_conn_idx == side)
+			radio_abort_to_idle();
+		s_conns[side].active = false;
+		s_diags[side].disc_cnt++;
+		s_diags[side].last_disc_reason = 0x16u;
+		jc2_ll_log_evt(JC2_EVT_DISCONNECTED, side, 0x16u);
+		if (s_radio_phase == RPHASE_IDLE)
+			schedule_next_timer0();
+	}
+	if (!pm)
+		__enable_irq();
 	unmask_swi(prev_bp);
 }
 

@@ -16,6 +16,9 @@
 //                                    -> mounts as UF2 every boot until re-flashed (see fwupArmFullWipe)
 //   dev->host:  0xA5 <len> <payload>  status blob (mode/tunables/link state/rates)
 //               0xAB 5 <status> <nextOff u32>  firmware-update ack, one per 0x20/0x21/0x22/0x24 (fw_update.h)
+// The same protocol is also served over Bluetooth LE when the BLE console is enabled (ble_console.h): one
+// parser per carrier, each reply returned on the carrier that asked. Over BLE the commands that leave the
+// puck needing a cable are refused: 0x0A, 0x0B, 0x0C and all of 0x20..0x25.
 // No setLandingPage() on purpose -- it would pop a Chrome "open <url>?" notification on every plug-in.
 #pragma once
 #include <Adafruit_TinyUSB.h>

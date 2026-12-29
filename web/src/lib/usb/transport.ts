@@ -64,13 +64,29 @@ export interface TransportEvents {
 }
 
 /**
+ * What the panel needs from a carrier to run the config protocol: write a
+ * command, read back a framed reply. WebUSB (below) and the BLE console
+ * ($lib/ble/transport) both provide it, so everything above the transport is
+ * carrier-agnostic. Firmware update is deliberately not part of it -- that
+ * stays on the WebUSB class, the only carrier the firmware accepts it from.
+ */
+export interface PuckTransport {
+	readonly connected: boolean;
+	send(bytes: number[]): Promise<void>;
+	readFrame(marker: number, minLen?: number, readLen?: number): Promise<Uint8Array | null>;
+	readBlob(): Promise<Uint8Array | null>;
+	readRaw(len: number): Promise<Uint8Array | null>;
+	readLizardFrame(recSize?: number): Promise<{ acc: Uint8Array; count: number } | null>;
+}
+
+/**
  * The WebUSB connection to a puck.
  *
  * Reports through callbacks and a supplied logger rather than touching UI
  * state, which is what keeps this below the state layer -- and testable
  * without one.
  */
-export class Transport {
+export class Transport implements PuckTransport {
 	private dev: USBDevice | null = null;
 	private epIn = 0;
 	private epOut = 0;
@@ -104,6 +120,10 @@ export class Transport {
 
 	/** Manual connect: shows the Chrome picker, needed once to authorize the device. */
 	async connect(): Promise<boolean> {
+		if (typeof navigator === 'undefined' || !navigator.usb) {
+			this.log.error('this browser has no WebUSB — use Chrome or Edge, or connect over Bluetooth');
+			return false;
+		}
 		try {
 			const d = await navigator.usb.requestDevice({ filters: USB_FILTERS });
 			return await this.open(d);
@@ -116,6 +136,7 @@ export class Transport {
 	/** No-picker reconnect for a device already authorized in this browser. */
 	async autoConnect(): Promise<boolean> {
 		if (this.dev) return true;
+		if (typeof navigator === 'undefined' || !navigator.usb) return false;
 		try {
 			const ds = await navigator.usb.getDevices();
 			const d = ds.find((x) => USB_FILTERS.some((f) => f.vendorId === x.vendorId));

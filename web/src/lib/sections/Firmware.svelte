@@ -15,7 +15,7 @@
 	const status = $derived(device.status);
 	// Panel updates need status protocol v15+. A dongle is always allowed: it
 	// flashes through the same path but reports its own protocol.
-	const gated = $derived(!!status && !device.isDongle && !status.caps.panelUpdate);
+	const tooOld = $derived(!!status && !device.isDongle && !status.caps.panelUpdate);
 
 	let selected = $state<{ name: string; image: Uint8Array } | null>(null);
 	let factory = $state<Record<string, boolean>>({});
@@ -49,7 +49,7 @@
 				fwup.modal.detail =
 					'This image has no panel-update support — after it, the next update needs UF2 DFU and drag-and-drop.';
 			}
-			await fwup.run(device.transportRef, image);
+			await fwup.run(device.usbTransport, image);
 			fwup.finish(true, 'Rebooting to apply. The panel reconnects itself once the puck returns.');
 		} catch (e) {
 			logs.error(`update failed: ${(e as Error).message}`);
@@ -87,7 +87,7 @@
 </script>
 
 <div class="space-y-4">
-	{#if gated}
+	{#if tooOld}
 		<div class="border-error-500 bg-error-500/10 rounded-container border p-4">
 			<h2 class="text-error-700-300 flex items-center gap-2 text-sm font-semibold">
 				<TriangleAlertIcon size={16} /> Panel updates not supported by this firmware
@@ -109,7 +109,7 @@
 		</div>
 	{/if}
 
-	<Panel title="Update from a local file" disabled={gated}>
+	<Panel title="Update from a local file" disabled={tooOld}>
 		{#snippet info()}
 			<InfoPopover title="Local file update">
 				The image is streamed over WebUSB into spare flash, verified <em>on the puck</em>, and applied on an automatic
@@ -152,7 +152,7 @@
 	</Panel>
 
 	{#if !device.isDongle}
-		<Panel title="Update from a release" disabled={gated}>
+		<Panel title="Update from a release" disabled={tooOld}>
 			{#snippet actions()}
 				<button
 					type="button"
@@ -216,7 +216,7 @@
 							<button
 								type="button"
 								class="btn preset-tonal-surface btn-sm"
-								disabled={gated || !device.connected}
+								disabled={tooOld || !device.connected}
 								onclick={() => flashRelease(rel)}
 							>
 								Flash

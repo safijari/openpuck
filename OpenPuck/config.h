@@ -208,6 +208,19 @@ extern uint8_t g_swGyroLegacy;
 // persist g_swGyroLegacy to its flash file
 void swProSaveCfg();
 
+// Switch-mode BLE console wake: a held QAM wakes a sleeping Switch 2
+// (pair-raught's wake macro). Switch Pro mode (jc2_wake.cpp) borrows the radio
+// for a short excursion on the registered Joy-Con 2 (R) identity; Joy-Con 2
+// mode (mode_joycon2_ble.cpp) just arms the wake byte in its own reconnect
+// advert -- its BLE link is already primary, no handover. Persisted in the Cfg
+// tail; on by default. Console "JC2WAKE_EN <0|1>" / WebUSB field 104.
+extern uint8_t g_swWakeEn;
+
+// Bluetooth LE config console (ble_console.h). Off by default: the link is
+// unauthenticated, so enabling it lets anyone in radio range drive the panel.
+// Persisted in the Cfg tail. Console "BLECON <0|1>" / WebUSB field 105.
+extern uint8_t g_bleConsoleEn;
+
 // RF poll cadence: 250 Hz (4000 us) -- matches the real Valve puck's rate. The controller does NOT stream
 // on its own; the puck POLLS (short frame) and the controller auto-ACKs one input frame per poll (RE air
 // capture, nrf-sniffer HANDOFF.md), and it stuffs fresh IMU into every report, so the DELIVERED report
@@ -236,6 +249,7 @@ extern uint16_t g_loopWorstUs;
 uint8_t cfgExtRead(uint8_t index);
 void cfgExtWrite(uint8_t index, uint8_t value);
 
+void fsRepair();
 void loadCfg();
 void saveCfg();
 // FULL factory wipe: reformat the internal LittleFS, erasing cfg.bin (modes/tunables/chords) AND bonds.bin

@@ -67,6 +67,16 @@ const SECTION_IDS = new Set<string>([
 	'sniffer',
 ]);
 
+/**
+ * The sections worth offering for what is connected. A dongle has only a few;
+ * over Bluetooth the puck refuses firmware images, so that section goes too.
+ */
+export function sectionsFor(link: { isDongle: boolean; hideUsbOnly: boolean }): SectionDef[] {
+	return SECTIONS.filter(
+		(s) => (!link.isDongle || DONGLE_SECTIONS.includes(s.id)) && !(link.hideUsbOnly && s.id === 'firmware'),
+	);
+}
+
 function sectionFromHash(): SectionId {
 	if (typeof location === 'undefined') return 'overview';
 	const h = location.hash.replace(/^#/, '');

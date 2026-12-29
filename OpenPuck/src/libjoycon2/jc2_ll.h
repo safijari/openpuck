@@ -45,6 +45,25 @@ bool jc2_ll_notify(uint8_t side, uint16_t val_handle, const uint8_t *data,
 void jc2_ll_disconnect(uint8_t side, uint8_t reason);
 void jc2_ll_poll(void);
 
+/*
+ * OpenPuck delta (see NOTICE.md): primitives for a non-Joy-Con 2 host profile
+ * (jc2_ll_set_profile() in jc2_ll_core.h).
+ *
+ * jc2_ll_set_adv_params: advertise AdvA as a random address instead of public,
+ * and space advertising events interval_us apart (0 = the Joy-Con 2 default)
+ * with the spec's pseudo-random advDelay added. Applies from the next
+ * jc2_ll_start_adv().
+ * jc2_ll_send_l2cap: queue one L2CAP frame on any CID; len is capped to a
+ * single LL Data PDU like every other TX path here.
+ * jc2_ll_drop: abandon a link locally, with no LL_TERMINATE_IND and no
+ * on_disconnected callback, when the radio must change hands immediately. The
+ * peer finds out through its supervision timeout.
+ */
+void jc2_ll_set_adv_params(bool random_addr, uint32_t interval_us);
+bool jc2_ll_send_l2cap(uint8_t side, uint16_t cid, const uint8_t *data,
+		       uint16_t len);
+void jc2_ll_drop(uint8_t side);
+
 /* Mask/unmask bottom-half IRQ while leaving priority-0 radio IRQs unmasked. */
 uint32_t jc2_ll_lock_bottom_half(void);
 void jc2_ll_unlock_bottom_half(uint32_t prev_key);

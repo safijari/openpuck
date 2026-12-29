@@ -48,6 +48,23 @@ Similarly you can hold all 4 back buttons and press Y to switch (teehee) over to
 | WebUSB panel → mode 13 | PS5 console (auth adapter) | Real PS5 via a P5General auth adapter on a MAX3421E; extra hardware, see [docs/PS5_AUTH.md](docs/PS5_AUTH.md) |
 | WebUSB panel → mode 14 | Switch 2 Joy-Con 2 (BLE) | Wireless paired Joy-Con 2 (L + R) over BLE 5.0 + trackpad optical mouse (via [libjoycon2](https://github.com/bmmund/libjoycon2)) |
 
+**Switch Pro mode can also wake a sleeping Switch 2** (the USB link alone can't — a sleeping
+console only answers BLE from a controller it has registered). Hold **QAM** (the 3-dot button)
+for half a second: the puck briefly borrows the radio, advertises as its registered Joy-Con 2
+(R) identity with the console's wake byte set, lets the console connect, presses HOME + B to
+clear the lock screen, then hands the radio straight back — the controller goes silent for the
+few seconds it takes and re-acquires on its own. Register once from the web panel (Switch tab →
+**Console wake** → Register console; then open Controllers → Change Grip/Order on the console).
+The bond is shared with Joy-Con 2 mode, so registering in either arms both; a wake that gets no
+answer gives up after 15 s. **Joy-Con 2 mode (14) wakes the same way** — its BLE link is already
+primary, so a held QAM there just arms the wake byte in the mode's own reconnect advert and
+disarms on reconnect or give-up; no radio handover. In both modes: if host-sleep autopower-off
+turned the controller off while the console slept, press Steam once first — the powered-off
+controller turns back on and re-links (the autopower-off fires once per suspend, so the
+returning controller stays on). The mechanism is [pair-raught](https://github.com/Inriconus/pair-raught)'s
+wake macro, run on the same vendored [libjoycon2](https://github.com/bmmund/libjoycon2) stack
+as mode 14.
+
 **DirectInput mode** exists because Steam Input funnels everything through XInput, so only a handful of the
 controller's analog inputs can be live at once — a problem for flight and space sims, which bind axes through
 DirectInput. DirectInput itself caps a device at 8 axes, so this mode presents the controller as **two**
@@ -107,6 +124,8 @@ A webusb based configuration UI is available [here](https://safijari.github.io/o
 
 Xbox mode deliberately has no WebUSB interface, including for firmware updates. Hold **L4 + R4 + L5 + R5 + A** to return to Steam mode on a PC, configure or update there, then use **back-4 + X** to return to Xbox (unless X has been reassigned). The A recovery chord is fixed; the B/X/Y assignments are configurable. Pair controllers in Steam mode first. Xbox selects the first fresh RF input source and keeps it until disconnect; four stored bonds do not become four Xbox gamepads.
 
+**The panel also works over Bluetooth.** Turn on **Bluetooth access** on the Overview page (once, over USB) and the puck advertises as `OpenPuck XXXX` (the last four characters of its serial); from then on the panel's Bluetooth button reaches it with no cable — from a laptop, or from Chrome on an Android phone — while it stays plugged into a console, dock or TV. That includes modes with no WebUSB interface, such as Xbox. Controllers keep working while you are connected: the puck fits its controller polls between the Bluetooth packets. It is off by default because the link has no pairing or encryption — anyone in radio range can open the panel while it is on. Firmware updates, DFU and factory erase stay USB-only, and it pauses in Joy-Con 2 mode (which uses the Bluetooth radio itself) and for the few seconds of a Switch console wake. `BLECON 0|1` on the debug serial console toggles it too.
+
 If you're running Linux and your browser still shows "disconnected" after selecting the OpenPuck in the device selector, it's probably a permissions issue. Check [this document](./docs/WEBUSB_LINUX.md) for more details.
 
 You can copy configurations between OpenPucks using the export/import card in this webusb UI as well. This allows for some interesting [hotswapping capability](https://www.youtube.com/watch?v=6RnsXVlHAoM) where controllers can switch between pucks without needing to swap slots.
@@ -151,6 +170,7 @@ I have tested this software fairly extensively but I have limited resources. Ple
 - Massive thanks to [u/Careful_Tune4744](https://www.reddit.com/user/Careful_Tune4744/) for latency testing as well as testing and giving feedback on the Switch Pro mode
 - Thanks to Lawstorant from a mutual discord server for constructive criticism of the repo's state
 - Everyone that participated in [issue #17](https://github.com/safijari/openpuck/issues/72) or reported/tested stability issues on various boards
+- [Pair-Raught](https://github.com/Inriconus/pair-raught) for figuring out various details around BLE wake
 
 Xbox authentication includes InvoxiPlayGames' **libxsm3 (LGPL-2.1-or-later)** and **ExCrypt (BSD-3-Clause)**; its USB descriptor layout is adapted from **GP2040-CE (MIT)**. Retain the notices and license texts when redistributing, and satisfy the LGPL source/relinking obligations for statically linked firmware. See [OpenPuck/src/libxsm3/NOTICE.md](OpenPuck/src/libxsm3/NOTICE.md), [OpenPuck/src/libxsm3/LICENSE.txt](OpenPuck/src/libxsm3/LICENSE.txt), the MIT notice in [OpenPuck/xinput_descriptors.h](OpenPuck/xinput_descriptors.h), and [docs/XBOX360.md](docs/XBOX360.md#licensing-and-redistribution).
 

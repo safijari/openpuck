@@ -19,6 +19,13 @@ export const FIELD = {
 	machine: 29,
 	/** Joy-Con 2 trigger (mode 14): 1 = re-pair + L+R pulse, 2 = L+R bind pulse. Doesn't persist. */
 	jc2Pair: 102,
+	/** Switch BLE console wake (mode 4, protocol >= 24): 1 = registration excursion
+	 *  (Change Grip/Order), 2 = wake now. Doesn't persist. */
+	wakeCtl: 103,
+	/** Wake-on-QAM-hold enable. Persists (Cfg tail). */
+	wakeEn: 104,
+	/** BLE config console enable (protocol >= 25). Persists (Cfg tail). */
+	bleConsole: 105,
 	/** RF recovery controls (protocol >= 22); none of these persist, they run a job. */
 	rf: {
 		status: 97,

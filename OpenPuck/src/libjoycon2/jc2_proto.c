@@ -1031,3 +1031,16 @@ void jc2_proto_build_adv(const jc2_proto_state_t *st, uint8_t side,
 	if (scan_rsp_len)
 		*scan_rsp_len = (uint8_t)(nlen + 2u);
 }
+
+void jc2_proto_adv_set_wake(uint8_t adv_out[31], bool on)
+{
+	if (!adv_out)
+		return;
+	/*
+	 * adv31[16] is payload[9] of the Nintendo 0x0553 manufacturer data: the
+	 * Switch 2 wake-request byte as captured off real hardware (pair-raught's
+	 * build_adv_data). 0x81 asks a sleeping console to wake; an ordinary
+	 * wake-mode advert from a registered controller carries 0x00.
+	 */
+	adv_out[16] = on ? 0x81u : 0x00u;
+}

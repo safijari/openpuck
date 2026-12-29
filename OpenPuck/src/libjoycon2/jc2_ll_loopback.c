@@ -421,6 +421,25 @@ void jc2_ll_disconnect(uint8_t side, uint8_t reason)
 	}
 }
 
+void jc2_ll_set_adv_params(bool random_addr, uint32_t interval_us)
+{
+	(void)random_addr;
+	(void)interval_us;
+}
+
+bool jc2_ll_send_l2cap(uint8_t side, uint16_t cid, const uint8_t *data,
+		       uint16_t len)
+{
+	jc2_ll_conn_t *c = &s_lb_conns[side & 1u];
+
+	return c->active && jc2_ll_enqueue_l2cap(c, cid, data, len, false);
+}
+
+void jc2_ll_drop(uint8_t side)
+{
+	s_lb_conns[side & 1u].active = false;
+}
+
 void jc2_ll_poll(void)
 {
 	uint8_t s;

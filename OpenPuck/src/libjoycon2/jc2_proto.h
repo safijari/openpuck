@@ -124,6 +124,15 @@ void jc2_proto_build_adv(const jc2_proto_state_t *st, uint8_t side,
 			 bool reconnect, uint8_t adv_out[31],
 			 uint8_t scan_rsp_out[20], uint8_t *scan_rsp_len);
 
+/*
+ * Set/clear the WAKE byte in a built ADV_IND: adv31[16] is payload[9] of the
+ * Nintendo 0x0553 manufacturer data. 0x81 asks a sleeping Switch 2 to wake;
+ * 0x00 is an ordinary "registered controller making itself available" advert.
+ * Only transient -- a standing 0x81 makes the console wake the instant it
+ * sleeps again. (OpenPuck delta; see NOTICE.md.)
+ */
+void jc2_proto_adv_set_wake(uint8_t adv_out[31], bool on);
+
 #ifdef __cplusplus
 }
 #endif
