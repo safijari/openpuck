@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { bleCanRemember, bleSupported, device } from '$lib/state/device.svelte';
+	import { device } from '$lib/state/device.svelte';
 	import { xs } from '$lib/state/xs.svelte';
 	import { BACK_LABELS, PAD_STICK_LABELS, PAD_STICK_OPTS } from '$lib/protocol/types';
 	import {
@@ -92,27 +92,6 @@
 		<span class="text-secondary-700-300 w-16 shrink-0 text-right text-sm tabular-nums">{s.fmt(v?.[s.f] ?? 0)}</span>
 	</label>
 {/snippet}
-
-{#if bleSupported}
-	<div class="border-app-line mb-4 space-y-1 border-b pb-3">
-		<Toggle
-			label="Always connect over Bluetooth"
-			checked={!!device.autoBle}
-			disabled={!bleCanRemember}
-			onChange={(on) => device.setAutoBle(on)}
-		/>
-		<p class="text-app-muted text-xs">
-			{#if !bleCanRemember}
-				This browser cannot remember a Bluetooth device. Turn on “Experimental Web Platform features” in chrome://flags.
-			{:else if device.autoBle}
-				The panel connects to {device.autoBle.name} by itself whenever the puck is not on USB.
-			{:else}
-				Pick the puck once; after that the panel connects by itself whenever it is not on USB. Needs Bluetooth access
-				turned on in Overview.
-			{/if}
-		</p>
-	</div>
-{/if}
 
 {#if !v}
 	<p class="text-app-muted text-sm">

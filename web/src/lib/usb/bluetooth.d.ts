@@ -41,8 +41,6 @@ interface BTRequestOptions {
 
 interface BT {
 	requestDevice(options?: BTRequestOptions): Promise<BTDevice>;
-	/** Devices this origin was already granted; behind a flag, like watchAdvertisements. */
-	getDevices?(): Promise<BTDevice[]>;
 }
 
 interface Navigator {

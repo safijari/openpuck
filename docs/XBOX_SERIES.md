@@ -115,14 +115,6 @@ The tab also works over Bluetooth, so the settings can be tuned while the puck
 is plugged into the console: turn on **Bluetooth access** on the Overview page
 once over USB, then use the panel's Bluetooth button. A change applies at once.
 
-**Always connect over Bluetooth** at the top of the tab skips that button: pick
-the puck from the list once, and the panel connects to it by itself whenever it
-is not on USB. This works while the page stays open. To have it survive a page
-reload or a browser restart, turn on both **Experimental Web Platform
-features** and **Use the new permissions backend for Web Bluetooth** in
-`chrome://flags`, then pick the puck once more.
-The memory is per address, so `localhost:8000` and `127.0.0.1:8000` differ.
-
 The bridge commands (restart controller, wire test, RP2040 bootloader) stay
 USB-only, because the Bluetooth link has no authentication.
 

@@ -106,17 +106,14 @@ describe('BleTransport', () => {
 	let opened: string[];
 	let gone: number;
 	let errors: string[];
-	/** What the browser's getDevices() returns. */
-	let listed: FakePuck['device'][];
 
 	beforeEach(async () => {
 		puck = new FakePuck();
-		listed = [puck.device];
 		opened = [];
 		gone = 0;
 		errors = [];
 		vi.stubGlobal('navigator', {
-			bluetooth: { requestDevice: async () => puck.device, getDevices: async () => listed },
+			bluetooth: { requestDevice: async () => puck.device },
 		});
 		vi.resetModules();
 		const { BleTransport } = await import('../transport');
@@ -234,36 +231,11 @@ describe('BleTransport', () => {
 		expect(opened).toEqual(['OpenPuck 1A2B', 'OpenPuck 1A2B']);
 	});
 
-	it('resumes a remembered puck with no picker, however long it takes', async () => {
+	it('connects as soon as the rebooted puck is heard', async () => {
 		vi.useFakeTimers();
-		puck.inRange = false;
-		await t.resume('x', () => {});
-		await vi.advanceTimersByTimeAsync(300_000);
-		expect(t.connected).toBe(false);
-		expect(errors).toEqual([]);
-
-		puck.inRange = true;
-		await vi.advanceTimersByTimeAsync(1600);
-		expect(t.connected).toBe(true);
-	});
-
-	it('keeps looking past the reconnect deadline after resume()', async () => {
-		vi.useFakeTimers();
-		await t.resume('x', () => {});
-		await vi.advanceTimersByTimeAsync(10);
-		expect(t.connected).toBe(true);
+		await t.connect();
 		puck.inRange = false;
 		puck.drop();
-		await vi.advanceTimersByTimeAsync(300_000);
-		puck.inRange = true;
-		await vi.advanceTimersByTimeAsync(1600);
-		expect(t.connected).toBe(true);
-	});
-
-	it('connects as soon as the puck is heard', async () => {
-		vi.useFakeTimers();
-		puck.inRange = false;
-		await t.resume('x', () => {});
 		await vi.advanceTimersByTimeAsync(100);
 		puck.inRange = true;
 		puck.advertise();
@@ -273,45 +245,15 @@ describe('BleTransport', () => {
 
 	it('never scans while connecting, nor once connected', async () => {
 		vi.useFakeTimers();
+		await t.connect();
 		puck.inRange = false;
-		await t.resume('x', () => {});
+		puck.drop();
 		await vi.advanceTimersByTimeAsync(5000);
 		puck.inRange = true;
 		await vi.advanceTimersByTimeAsync(1600);
 		expect(t.connected).toBe(true);
 		expect(puck.scannedIntoConnect).toBe(false);
 		expect(puck.scanning).toBe(false);
-	});
-
-	it('waits for a puck the browser does not list yet', async () => {
-		vi.useFakeTimers();
-		listed = [];
-		const seen: boolean[] = [];
-		void t.resume('x', (l) => void seen.push(l));
-		await vi.advanceTimersByTimeAsync(3100);
-		expect(seen).toEqual([false, false]);
-		listed = [puck.device];
-		await vi.advanceTimersByTimeAsync(3100);
-		expect(seen.at(-1)).toBe(true);
-		expect(t.connected).toBe(true);
-	});
-
-	it('needs no listing for a puck picked on this page', async () => {
-		listed = [];
-		await t.connect();
-		t.close();
-		await t.resume('x', () => {});
-		await vi.waitFor(() => expect(t.connected).toBe(true));
-	});
-
-	it('stops looking on close()', async () => {
-		vi.useFakeTimers();
-		puck.inRange = false;
-		await t.resume('x', () => {});
-		t.close();
-		puck.inRange = true;
-		await vi.advanceTimersByTimeAsync(10_000);
-		expect(puck.connects).toBe(0);
 	});
 
 	it('still gets replies after the link dropped and came back', async () => {

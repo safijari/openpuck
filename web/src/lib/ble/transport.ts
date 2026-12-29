@@ -47,12 +47,8 @@ const ACC_MAX = 8192;
 const RECONNECT_FOR_MS = 60_000;
 /** Pause between connection attempts; an advertisement cuts it short. */
 const RETRY_MS = 1500;
-/** Pause between looks at the browser's list of granted devices. */
-const LIST_RETRY_MS = 3000;
 
 export const bleSupported = typeof navigator !== 'undefined' && !!navigator.bluetooth;
-/** Whether the browser can hand back a puck picked earlier, without the picker. */
-export const bleCanRemember = bleSupported && !!navigator.bluetooth!.getDevices;
 
 export class BleTransport implements PuckTransport {
 	private dev: BTDevice | null = null;
@@ -69,10 +65,6 @@ export class BleTransport implements PuckTransport {
 	private writing: Promise<void> = Promise.resolve();
 	/** Bumped by close() so a reconnect loop from an older session stops. */
 	private session = 0;
-	/** Look for the puck until close(), not just for RECONNECT_FOR_MS. */
-	keepTrying = false;
-	/** Devices from the picker; these stay usable for the life of the page. */
-	private picked = new Map<string, BTDevice>();
 
 	constructor(events: TransportEvents, log: TransportLogger) {
 		this.events = events;
@@ -83,73 +75,31 @@ export class BleTransport implements PuckTransport {
 		return this.rx !== null;
 	}
 
-	/** The puck this transport is on, or is looking for. */
-	get device(): BTDevice | null {
-		return this.dev;
-	}
-
 	/** Show the browser's Bluetooth picker, filtered to pucks with the console on. */
-	async choose(): Promise<BTDevice | null> {
+	async connect(): Promise<boolean> {
 		if (!bleSupported) {
 			this.log.error('this browser has no Web Bluetooth — use Chrome or Edge');
-			return null;
+			return false;
 		}
+		this.close();
+		let d: BTDevice;
 		try {
-			const d = await navigator.bluetooth!.requestDevice({ filters: [{ services: [BLE_SERVICE] }] });
-			this.picked.set(d.id, d);
-			return d;
+			d = await navigator.bluetooth!.requestDevice({ filters: [{ services: [BLE_SERVICE] }] });
 		} catch (e) {
 			// Dismissing the picker rejects too; that is not worth an error line.
 			if ((e as Error).name !== 'NotFoundError') this.log.error(`bluetooth: ${(e as Error).message}`);
-			return null;
+			return false;
 		}
-	}
-
-	async connect(): Promise<boolean> {
-		const d = await this.choose();
-		if (!d) return false;
-		this.close();
-		this.adopt(d);
+		this.dev = d;
+		d.addEventListener('gattserverdisconnected', this.onDisconnect);
 		const ok = await this.open();
 		if (!ok) this.close();
 		return ok;
 	}
 
-	/**
-	 * Go after a puck picked earlier, with no picker, until it answers or
-	 * close() is called. `onListed(false)` means the browser does not list it:
-	 * either the grant is gone, or Chromium runs without its "new permissions
-	 * backend" flag and lists only what the system's Bluetooth sees right now.
-	 * The two look the same from here, so keep asking.
-	 */
-	async resume(id: string, onListed: (listed: boolean) => void) {
-		this.close();
-		const session = this.session;
-		for (;;) {
-			const listed = this.picked.has(id) ? [] : await navigator.bluetooth?.getDevices?.().catch(() => []);
-			const d = this.picked.get(id) ?? listed?.find((x) => x.id === id);
-			if (this.session !== session) return;
-			onListed(!!d);
-			if (d) {
-				this.keepTrying = true;
-				this.adopt(d);
-				void this.reconnect(session, 0);
-				return;
-			}
-			await new Promise((r) => setTimeout(r, LIST_RETRY_MS));
-			if (this.session !== session) return;
-		}
-	}
-
-	private adopt(d: BTDevice) {
-		this.dev = d;
-		d.addEventListener('gattserverdisconnected', this.onDisconnect);
-	}
-
 	/** Drop the link and forget the device; no reconnect follows. */
 	close() {
 		this.session++;
-		this.keepTrying = false;
 		const d = this.dev;
 		this.dev = null;
 		this.unlink();
@@ -231,11 +181,11 @@ export class BleTransport implements PuckTransport {
 	 * advertising again a few seconds later. The granted device object stays
 	 * valid for the life of the page, so no picker is needed to get back.
 	 */
-	private async reconnect(session: number, firstWait = RETRY_MS) {
+	private async reconnect(session: number) {
 		const deadline = Date.now() + RECONNECT_FOR_MS;
 		const live = () => this.session === session && !!this.dev && !this.rx;
-		for (let wait = firstWait; live() && (this.keepTrying || Date.now() < deadline); wait = RETRY_MS) {
-			if (wait) await this.nextAttempt(this.dev!, wait);
+		while (live() && Date.now() < deadline) {
+			await this.nextAttempt(this.dev!, RETRY_MS);
 			if (!live()) return;
 			const d = this.dev!;
 			try {
