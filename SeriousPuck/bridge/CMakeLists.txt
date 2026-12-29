@@ -25,9 +25,9 @@ add_executable(seriouspuck_bridge
 )
 target_include_directories(seriouspuck_bridge PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${SP_SRC})
 target_compile_options(seriouspuck_bridge PRIVATE -Wall -Wextra -Wno-unused-parameter)
-# UART pads: D2/D3 (GP28/GP29) by default, D6/D7 (GP0/GP1) with -DSP_UART_D6D7=1 (make XS_UART=d6d7).
-set(SP_UART_D6D7 0 CACHE STRING "1: UART on D6/D7 instead of D2/D3")
-target_compile_definitions(seriouspuck_bridge PRIVATE SP_UART_D6D7=${SP_UART_D6D7})
+# UART pads: D6/D7 (GP0/GP1) by default, D2/D3 (GP28/GP29) with -DSP_UART_D2D3=1 (make XS_UART=d2d3).
+set(SP_UART_D2D3 0 CACHE STRING "1: UART on D2/D3 instead of D6/D7")
+target_compile_definitions(seriouspuck_bridge PRIVATE SP_UART_D2D3=${SP_UART_D2D3})
 target_link_libraries(seriouspuck_bridge PRIVATE pico_stdlib hardware_uart hardware_irq tinyusb_host)
 
 # UART0 carries the link to the nRF, USB is the host port: no stdio anywhere.

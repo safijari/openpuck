@@ -44,9 +44,62 @@ export const XS_FIELD = {
 	paddleL5: 10,
 	paddleR4: 11,
 	paddleR5: 12,
+	qam: 13,
+	swapAbXy: 14,
+	padHaptics: 15,
+	ledBright: 16,
+	steamRumble: 17,
+	padMouseSpeed: 18,
+	padMouseDeadzone: 19,
 } as const;
 
-/** XsAction: what a back paddle presses. */
+/** Bits of XS_FIELD.padSticks. */
+export const XS_PAD = {
+	leftToLeft: 1,
+	rightToRight: 2,
+	leftToDpad8: 4,
+	leftToRight: 8,
+	rightToLeft: 16,
+	leftToDpad4: 32,
+	rightToMouseStick: 64,
+} as const;
+
+/** The bit for each choice of PAD_STICK_OPTS (off, left stick, right stick), per trackpad; then XS_DPAD_OPTS or XS_MOUSE_CHOICE. */
+export const XS_PAD_CHOICES: readonly (readonly number[])[] = [
+	[0, XS_PAD.leftToLeft, XS_PAD.leftToRight, XS_PAD.leftToDpad8, XS_PAD.leftToDpad4],
+	[0, XS_PAD.rightToLeft, XS_PAD.rightToRight, XS_PAD.rightToMouseStick],
+];
+
+export const XS_MOUSE_CHOICE = 3;
+export const XS_DPAD_OPTS: readonly [number, string][] = [
+	[4, 'D-pad (4-way)'],
+	[3, 'D-pad (8-way)'],
+];
+
+export function xsPadChoice(padSticks: number, pad: 0 | 1): number {
+	// The last one set wins: D-pad and mouse go before a stick, as in the firmware.
+	return XS_PAD_CHOICES[pad].findLastIndex((bit) => !bit || (padSticks & bit) !== 0);
+}
+
+/** padSticks with one trackpad's choice replaced. */
+export function xsWithPadChoice(padSticks: number, pad: 0 | 1, choice: number): number {
+	const mine = XS_PAD_CHOICES[pad].reduce((a, b) => a | b, 0);
+	return (padSticks & ~mine) | XS_PAD_CHOICES[pad][choice];
+}
+
+/**
+ * Fields are only ever appended, so a shorter table is older firmware: it lacks
+ * QAM and everything after it, and clamps the action and gyro-mode values that
+ * came with them to its own last one.
+ */
+export const xsHasExtras = (v: readonly number[]) => v.length > XS_FIELD.steamRumble;
+/** The right trackpad can steer the right stick by finger speed. */
+export const xsHasMouse = (v: readonly number[]) => v.length > XS_FIELD.padMouseDeadzone;
+/** How many XS_ACTIONS / XS_GYRO_MODES such older firmware knows. */
+export const XS_OLD_ACTIONS = 16;
+export const XS_OLD_GYRO_MODES = 4;
+
+/** XsAction: what a back paddle or QAM presses. */
 export const XS_ACTIONS = [
 	'— none —',
 	'A',
@@ -57,16 +110,31 @@ export const XS_ACTIONS = [
 	'RB',
 	'L3',
 	'R3',
-	'Menu',
-	'View',
+	'Menu (Start)',
+	'View (Back)',
 	'D-pad up',
 	'D-pad down',
 	'D-pad left',
 	'D-pad right',
 	'Guide (Xbox)',
+	'Share',
+	'LT',
+	'RT',
 ] as const;
 
-export const XS_GYRO_MODES = ['Off', 'Always', 'While right pad touched', 'While LT held (aim)'] as const;
+/** QAM has no "none": 0 is the mode's own default, as on the other tabs. On Xbox Series that is Share. */
+export const XS_QAM_ACTIONS = ['Default (per-mode)', ...XS_ACTIONS.slice(1)];
+
+export const XS_GYRO_MODES = [
+	'Off',
+	'Always',
+	'While right pad touched',
+	'While LT held (aim)',
+	'While either grip held',
+	'While left grip held',
+	'While right grip held',
+	'While both grips held',
+] as const;
 export const XS_GYRO_AXES = ['Yaw (turn)', 'Roll (tilt)'] as const;
 
 /** UARTE ERRORSRC bits, as the nRF ORs them together. */
@@ -85,6 +153,8 @@ export interface XsGyroSample {
 	timestampUs: number;
 	rightPadTouched: boolean;
 	aimHeld: boolean;
+	leftGrip: boolean;
+	rightGrip: boolean;
 }
 
 export interface XsReply {
@@ -112,6 +182,8 @@ export interface XsReply {
 	/** Application base of the running bootloader layout. */
 	appBase: number | null;
 	gyro: XsGyroSample | null;
+	/** How the console sees the puck; null on older firmware. */
+	console: { configured: boolean; suspended: boolean; packets: number; authDone: boolean } | null;
 }
 
 const u16 = (p: Uint8Array, o: number) => p[o] | (p[o + 1] << 8);
@@ -151,6 +223,7 @@ export function parseXsReply(p: Uint8Array | null): XsReply | null {
 		linkRevision: null,
 		appBase: null,
 		gyro: null,
+		console: null,
 	};
 	if (p.length < d + 10) return out;
 	const flags = p[d + 1];
@@ -184,6 +257,18 @@ export function parseXsReply(p: Uint8Array | null): XsReply | null {
 			timestampUs: u32(p, g + 6),
 			rightPadTouched: !!(gate & 1),
 			aimHeld: !!(gate & 2),
+			leftGrip: !!(gate & 4),
+			rightGrip: !!(gate & 8),
+		};
+	}
+	if (p.length >= d + 50) {
+		const c = d + 46;
+		out.console = {
+			configured: !!(p[c] & 1),
+			suspended: !!(p[c] & 2),
+			// XB_AUTH_DONE in mode_xbone.h
+			authDone: p[c + 1] === 3,
+			packets: u16(p, c + 2),
 		};
 	}
 	return out;
@@ -212,6 +297,28 @@ export function gyroConfig(v: readonly number[]): XsGyroConfig {
 		invertX: !!(v[XS_FIELD.gyroInvert] & 1),
 		invertY: !!(v[XS_FIELD.gyroInvert] & 2),
 	};
+}
+
+/** Mapper::gyro_active(): whether the mode's condition holds for this sample. */
+export function gyroGate(mode: number, s: XsGyroSample): boolean {
+	switch (mode) {
+		case 1:
+			return true;
+		case 2:
+			return s.rightPadTouched;
+		case 3:
+			return s.aimHeld;
+		case 4:
+			return s.leftGrip || s.rightGrip;
+		case 5:
+			return s.leftGrip;
+		case 6:
+			return s.rightGrip;
+		case 7:
+			return s.leftGrip && s.rightGrip;
+		default:
+			return false;
+	}
 }
 
 /** Stick deflection (0..1) for a rotation speed, as Mapper::map() shapes it. */
@@ -281,7 +388,7 @@ export class GyroSim {
 			this.calibrated = true;
 		}
 
-		this.active = c.mode === 1 || (c.mode === 2 && s.rightPadTouched) || (c.mode === 3 && s.aimHeld);
+		this.active = gyroGate(c.mode, s);
 		if (!this.active || !this.calibrated) {
 			this.vx = this.vy = 0;
 		} else {

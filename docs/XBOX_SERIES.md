@@ -16,6 +16,12 @@ The console authenticates once per USB connection: at power-on, after waking
 from sleep, after a replug or mode switch, and after the puck resets. Between
 those the real controller can be unplugged.
 
+The real controller keeps its power through a mode switch or a console restart,
+and does not answer a second session until it is reset. The puck therefore
+resets it whenever the console opens a new one. It also reconnects USB by itself
+when the console comes back from standby without enumerating it again, and when
+authentication stalls for 15 s (at most three times in a row).
+
 This mode is only in the **SeriousPuck XS** build (`make xs-nrf`). The plain
 OpenPuck images don't have it.
 
@@ -42,10 +48,13 @@ The boards stack on four pins, same orientation, nRF52840 on top:
 
 | nRF52840 | RP2040 | |
 |---|---|---|
-| D2 (P0.28) RX | D2 (GP28) TX | UART, 3.3 V |
-| D3 (P0.29) TX | D3 (GP29) RX | UART |
+| D6 (P1.11) RX | D6 (GP0) TX | UART, 3.3 V |
+| D7 (P1.12) TX | D7 (GP1) RX | UART |
 | GND | GND | |
 | 5V | 5V | console 5 V to the RP2040 and its host port |
+
+D2/D3 are the backup pair (same directions: D2 nRF RX, D3 nRF TX): build both
+images with `make xs XS_UART=d2d3`.
 
 3V3 stays unconnected, and so do D9 and D10: this build drives those pads (D9
 high, D10 = OpenPuck's status LED). The nRF52840's USB-C goes to the console. The RP2040's
@@ -83,18 +92,55 @@ details.
 6. Plug into the console. If the console starts auth before the controller is
    ready, the puck drops off USB for 250 ms so the console starts over.
 
+## Console power
+
+- When the console goes to sleep, the Steam Controller is switched off: about 4 s
+  after the console suspends the USB port, or at once if it sends the GIP power-off
+  command.
+- Switching the Steam Controller on starts the console, from 3 s after the
+  console switched it off. If it is still on, or was told to stay on through standby
+  (serial console option), hold Steam for about a second instead. Both use USB remote wakeup, so the
+  console must keep the port powered: choose **Sleep**, not **Shutdown (energy
+  saving)**, in its power options.
+
 ## Settings (WebUSB panel)
 
-In Steam mode, over USB, the panel adds an **Xbox Series** page when the XS
+In Steam mode, over USB, the **Mapping** page has an **Xbox Series** tab when the XS
 image is running (the previous panel, `legacy.html`, shows a **SeriousPuck XS**
 card instead). The settings are saved on the puck (`/xs.bin`) one second after the
 last change. Mode 15 applies them as soon as it starts.
+New defaults in an update do not touch settings already saved.
 
-- **Gyro → right stick**: when active (off, always, while touching the right
-  trackpad, while LT is held), horizontal axis (yaw or roll), sensitivity,
-  curve, dead-zone offset, smoothing, axis inversion.
-- **Steam Controller**: trackpads as sticks, the four back paddles (any Xbox
-  button), and console rumble on the Xbox controller as well.
+The tab also works over Bluetooth, so the settings can be tuned while the puck
+is plugged into the console: turn on **Bluetooth access** on the Overview page
+once over USB, then use the panel's Bluetooth button. A change applies at once.
+
+**Always connect over Bluetooth** at the top of the tab skips that button: pick
+the puck from the list once, and the panel connects to it by itself whenever it
+is not on USB. This works while the page stays open. To have it survive a page
+reload or a browser restart, turn on both **Experimental Web Platform
+features** and **Use the new permissions backend for Web Bluetooth** in
+`chrome://flags`, then pick the puck once more.
+The memory is per address, so `localhost:8000` and `127.0.0.1:8000` differ.
+
+The bridge commands (restart controller, wire test, RP2040 bootloader) stay
+USB-only, because the Bluetooth link has no authentication.
+
+- **Gyro → right stick**: when active (off by default, always, while touching
+  the right trackpad, while LT is held, while a grip or both are held),
+  horizontal axis (yaw or roll), sensitivity, curve, dead-zone offset, smoothing, axis inversion.
+- **Back paddles and QAM**: any Xbox button, including Share, LT and RT. QAM is
+  **Default (per-mode)** at first, which is Share here. A paddle set to LT also counts as LT for the gyro.
+- **Behaviour**: A/B + X/Y swap (face buttons only, remapped buttons keep their
+  target), trackpad haptics, rumble on the Steam Controller and on the Xbox
+  controller (off by default), LED brightness.
+- **Trackpad → stick**: each trackpad off (default), left stick or right stick;
+  the left one can also be the D-pad (touch), four-way or eight-way.
+- **Right stick (mouse-like)** for the right trackpad: the stick follows the
+  speed of the finger instead of its position, with its own sensitivity and
+  dead-zone offset. A real USB mouse next to the controller is not offered: the
+  console authenticated the controller but never polled the mouse interface,
+  with device class 0xFF, 0x00 and 0xEF alike.
 - **Restore defaults**.
 
 The card also shows the bridge state:
@@ -132,7 +178,7 @@ Each one is answered by `[0xAE][len]` followed by:
 - `[appBase >> 12]`: `0x27` on an S140 7.x bootloader, `0x26` on S140 6.x. The panel's firmware
   update accepts only images linked for that base;
 - `[gx gy gz s16][imuTimestamp u32][gate]`: the active controller's raw gyro and the gyro gate
-  (bit 0 right pad touched, bit 1 LT past the aim threshold). The panel's gyro tester replays the
+  (bit 0 right pad touched, bit 1 LT held, bit 2 left grip, bit 3 right grip). The panel's gyro tester replays the
   mode-15 mapper on it.
 
 The field numbers are `XsField` in `OpenPuck/src/seriouspuck/xs_settings.hpp`.

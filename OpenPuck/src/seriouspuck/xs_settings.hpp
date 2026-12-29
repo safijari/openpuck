@@ -9,7 +9,7 @@
 namespace seriouspuck
 {
 
-// Buttons a paddle can press: 1..15 are the XboxButton bits 0..14.
+// Buttons a paddle or QAM can press: action n is XboxButton bit n - 1.
 enum XsAction : uint8_t {
 	ActNone = 0,
 	ActA = 1,
@@ -27,7 +27,20 @@ enum XsAction : uint8_t {
 	ActDpadLeft,
 	ActDpadRight,
 	ActGuide, // 15
+	ActShare,
+	ActLT,
+	ActRT,
 	ActCount
+};
+
+enum XsPadBits : uint8_t {
+	XsLeftPadLeftStick = 1,
+	XsRightPadRightStick = 2,
+	XsLeftPadDpad8 = 4,
+	XsLeftPadRightStick = 8,
+	XsRightPadLeftStick = 16,
+	XsLeftPadDpad4 = 32,
+	XsRightPadMouseStick = 64, // PadUse::MouseStick
 };
 
 enum XsField : uint8_t {
@@ -38,16 +51,25 @@ enum XsField : uint8_t {
 	XsGyroDeadzone, // 0..60 percent
 	XsGyroSmoothing, // 0..100 percent
 	XsGyroInvert, // bit 0 x, bit 1 y
-	XsPadSticks, // bit 0 left trackpad, bit 1 right trackpad act as sticks
+	// XsPadBits; no bit set for a trackpad = it does nothing
+	XsPadSticks,
 	XsRumbleToPad, // 0/1: console rumble also to the real controller
-	XsPaddleL4, // XsAction 0..15
+	XsPaddleL4, // XsAction
 	XsPaddleL5,
 	XsPaddleR4,
 	XsPaddleR5,
+	XsQam, // XsAction; ActNone is the mode's default, Share
+	XsSwapAbXy, // 0/1
+	XsPadHaptics, // 0/1: the controller's own trackpad ticks
+	XsLedBright, // 0 controller default, 1..100 percent
+	XsSteamRumble, // 0/1: console rumble on the Steam Controller
+	XsPadMouseSpeed, // 10..200 percent
+	XsPadMouseDeadzone, // 0..60 percent
 	XsFieldCount
 };
 
-// Version 1 tables carried keyboard and mouse fields in the middle and are not read.
+// Version 1 tables carried keyboard and mouse fields in the middle and are not read. New fields
+// go at the end without a new version: a shorter stored table keeps their defaults.
 constexpr uint8_t kXsSettingsVersion = 2;
 
 struct XsSettings {

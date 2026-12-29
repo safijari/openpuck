@@ -4,7 +4,7 @@
 //  - a real Xbox One / Series controller on the USB host port, started by seriouspuck::GipHost,
 //    whose answers to the console's authentication are relayed over UART (GipToPad / GipFromPad).
 //
-// Wiring (stacked XIAO boards): RP D2 (GP28, TX) -> nRF D2 (RX), RP D3 (GP29, RX) <- nRF D3 (TX),
+// Wiring (stacked XIAO boards): RP D6 (GP0, TX) -> nRF D6 (RX), RP D7 (GP1, RX) <- nRF D7 (TX),
 // 5V and GND shared. The controller plugs into the RP2040's USB-C through an OTG adapter or hub.
 #include <cstring>
 
@@ -22,12 +22,12 @@ using namespace seriouspuck;
 namespace
 {
 
-#if SP_UART_D6D7
-constexpr uint kTxPin = 0; // D6
-constexpr uint kRxPin = 1; // D7
-#else
+#if SP_UART_D2D3
 constexpr uint kTxPin = 28; // D2
 constexpr uint kRxPin = 29; // D3
+#else
+constexpr uint kTxPin = 0; // D6
+constexpr uint kRxPin = 1; // D7
 #endif
 uart_inst_t *const kUart = uart0;
 constexpr uint32_t kStatusPeriodMs = 1000;

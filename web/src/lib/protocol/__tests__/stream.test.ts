@@ -29,6 +29,11 @@ describe('takeFrame', () => {
 		expect(r.consumed).toBe(buf.length);
 	});
 
+	it('takes the XS settings reply, the highest marker', () => {
+		const buf = u8(frame(0xa5, [1]), frame(0xae, [2, 13, 0xa5]));
+		expect(Array.from(takeFrame(buf, 0xae).frame!)).toEqual([0xae, 3, 2, 13, 0xa5]);
+	});
+
 	it('discards stale frames of other types ahead of the wanted one', () => {
 		const buf = u8(frame(0xa7, [1]), frame(0xa5, [2]), frame(0xa5, [3]));
 		const r = takeFrame(buf, 0xa5);

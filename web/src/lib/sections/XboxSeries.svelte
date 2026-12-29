@@ -1,21 +1,31 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { device } from '$lib/state/device.svelte';
 	import { xs } from '$lib/state/xs.svelte';
-	import { XS_ACTIONS, XS_CMD, XS_FIELD, XS_GYRO_AXES, XS_GYRO_MODES, shapeGyro } from '$lib/protocol/xs';
+	import { XS_CMD, shapeGyro } from '$lib/protocol/xs';
 	import Panel from '$lib/components/Panel.svelte';
 	import Stat from '$lib/components/Stat.svelte';
-	import Toggle from '$lib/components/Toggle.svelte';
 	import InfoPopover from '$lib/components/InfoPopover.svelte';
 	import ConfirmDialog, { type ConfirmSpec } from '$lib/components/ConfirmDialog.svelte';
 
 	let confirming = $state<ConfirmSpec | null>(null);
 
+	// Every status blob is a new object, so an effect reading xs.capable directly
+	// would re-run on each poll; the derived boolean only changes when it changes.
+	const capable = $derived(xs.capable);
 	const r = $derived(xs.reply);
 	const v = $derived(xs.values);
 	const g = $derived(xs.gyro);
 	const hex = (x: number) => x.toString(16).padStart(4, '0');
 
+	const consoleText = $derived.by(() => {
+		const c = r?.console;
+		if (!c) return null;
+		if (c.suspended) return 'asleep';
+		if (!c.configured) return 'not connected';
+		if (c.authDone) return 'authenticated';
+		return c.packets ? 'talking, not authenticated' : 'connected, silent';
+	});
 	const bridgeText = $derived.by(() => {
 		if (!r) return null;
 		if (!r.bridgeAlive) return 'no answer';
@@ -32,34 +42,12 @@
 				: 'none',
 	);
 
-	const SLIDERS = [
-		{
-			f: XS_FIELD.gyroSensitivity,
-			label: 'Sensitivity',
-			min: 1,
-			max: 100,
-			fmt: (x: number) => `${Math.round(3600 / x)}°/s`,
-		},
-		{ f: XS_FIELD.gyroCurve, label: 'Curve', min: 20, max: 200, fmt: (x: number) => `${x}%` },
-		{ f: XS_FIELD.gyroDeadzone, label: 'Dead-zone offset', min: 0, max: 60, fmt: (x: number) => `${x}%` },
-		{ f: XS_FIELD.gyroSmoothing, label: 'Smoothing', min: 0, max: 100, fmt: (x: number) => `${x}%` },
-	];
-	const PADDLES = [
-		{ f: XS_FIELD.paddleL4, label: 'Paddle L4' },
-		{ f: XS_FIELD.paddleL5, label: 'Paddle L5' },
-		{ f: XS_FIELD.paddleR4, label: 'Paddle R4' },
-		{ f: XS_FIELD.paddleR5, label: 'Paddle R5' },
-	];
-
-	function setBit(field: number, bit: number, on: boolean) {
-		if (!v) return;
-		void xs.set(field, on ? v[field] | bit : v[field] & ~bit);
-	}
-
 	// Refresh on open, then keep the bridge state fresh while the page shows.
 	$effect(() => {
-		if (!xs.capable) return;
-		void xs.load(true);
+		if (!capable) return;
+		// load() reads the busy flags it then toggles; tracked, every reply
+		// would re-run this effect and ask again at once.
+		untrack(() => void xs.load(true));
 		const id = setInterval(() => xs.maybeRefresh(), 1000);
 		return () => clearInterval(id);
 	});
@@ -208,25 +196,32 @@
 		if (!xs.testing) return 'Stopped.';
 		if (!g) return 'Settings unavailable.';
 		if (!xs.sim.calibrated) return 'Calibrating — lay the controller still…';
-		const gate = ['gyro is Off in the settings', 'always on', 'hold a thumb on the right pad', 'hold LT'][g.mode] ?? '';
+		const gate =
+			[
+				'gyro is Off in the settings',
+				'always on',
+				'hold a thumb on the right pad',
+				'hold LT',
+				'hold either grip',
+				'hold the left grip',
+				'hold the right grip',
+				'hold both grips',
+			][g.mode] ?? '';
 		const mag = Math.min(1, Math.hypot(xs.sim.rx, xs.sim.ry));
 		return `${xs.sim.active ? 'ACTIVE' : `inactive (${gate})`} · rotation ${xs.sim.speed.toFixed(0)}°/s · stick ${(mag * 100).toFixed(0)}% · full stick at ${g.fullScaleDps.toFixed(0)}°/s`;
 	});
 </script>
 
-{#if !xs.capable}
-	<p class="text-app-muted p-6 text-sm">
-		{device.overBle
-			? 'SeriousPuck XS settings need a USB connection.'
-			: 'This puck is not running the SeriousPuck XS firmware.'}
-	</p>
+{#if !capable}
+	<p class="text-app-muted p-6 text-sm">This puck is not running the SeriousPuck XS firmware.</p>
 {:else}
 	<div class="grid gap-4 autofit-[380px]">
-		<Panel title="Bridge">
+		<Panel title="Bridge" class="col-span-full">
 			{#snippet info()}
 				<InfoPopover title="SeriousPuck XS bridge">
-					Settings of mode 15. The panel can't reach the puck while it is in that mode, so edit them here in Steam mode;
-					they are saved on the puck and applied the next time it enters Xbox Series mode.
+					Settings of mode 15, saved on the puck. That mode has no WebUSB: edit them over USB in Steam mode, or over
+					Bluetooth while the puck is plugged into the console, where a change applies at once. Bridge commands stay
+					USB-only because the Bluetooth link has no authentication.
 				</InfoPopover>
 			{/snippet}
 			{#snippet actions()}
@@ -237,6 +232,9 @@
 			<div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
 				<Stat label="RP2040 bridge" value={bridgeText} tone={!r ? 'none' : r.bridgeAlive ? 'up' : 'down'} />
 				<Stat label="Xbox controller" value={padText} />
+				{#if r?.console}
+					<Stat label="Console" value={consoleText} tone={r.console.authDone ? 'up' : 'warn'} />
+				{/if}
 				<Stat label="UART bad / lost" value={r?.uart ? `${r.badFrames} / ${r.uart.lost}` : r?.badFrames} />
 			</div>
 			{#if r?.uart}
@@ -247,133 +245,31 @@
 						: ''} · {r.uart.decoderBad} bad frames · {r.uart.ringOverruns} ring overruns
 				</p>
 			{/if}
-			<div class="mt-3 flex flex-wrap gap-2">
-				<button type="button" class="btn preset-tonal-surface btn-sm" onclick={() => xs.command(XS_CMD.restartPad)}>
-					Restart controller
-				</button>
-				<button type="button" class="btn preset-tonal-surface btn-sm" onclick={() => xs.command(XS_CMD.probe)}>
-					Test RX wire
-				</button>
-				<button
-					type="button"
-					class="btn preset-tonal-warning btn-sm"
-					onclick={() =>
-						(confirming = {
-							title: 'RP2040 → bootloader',
-							body: [
-								'Reboots the bridge into its USB drive (RPI-RP2) so a new seriouspuck-rp2040-bridge.uf2 can be copied onto it.',
-								"Unplug the nRF52840 and plug the RP2040's USB-C into the PC first: the two USB ports must not be powered at the same time.",
-							],
-							confirmLabel: 'Reboot bridge',
-							onConfirm: () => xs.command(XS_CMD.bootsel),
-						})}
-				>
-					RP2040 → bootloader
-				</button>
-			</div>
-		</Panel>
-
-		<Panel title="Gyro → right stick" disabled={!v}>
-			{#if v}
-				<label class="mb-3 block">
-					<div class="mb-1 text-sm">Active</div>
-					<select
-						class="select"
-						value={v[XS_FIELD.gyroMode]}
-						onchange={(e) => xs.set(XS_FIELD.gyroMode, +e.currentTarget.value)}
+			{#if !device.hideUsbOnly}
+				<div class="mt-3 flex flex-wrap gap-2">
+					<button type="button" class="btn preset-tonal-surface btn-sm" onclick={() => xs.command(XS_CMD.restartPad)}>
+						Restart controller
+					</button>
+					<button type="button" class="btn preset-tonal-surface btn-sm" onclick={() => xs.command(XS_CMD.probe)}>
+						Test RX wire
+					</button>
+					<button
+						type="button"
+						class="btn preset-tonal-warning btn-sm"
+						onclick={() =>
+							(confirming = {
+								title: 'RP2040 → bootloader',
+								body: [
+									'Reboots the bridge into its USB drive (RPI-RP2) so a new seriouspuck-rp2040-bridge.uf2 can be copied onto it.',
+									"Unplug the nRF52840 and plug the RP2040's USB-C into the PC first: the two USB ports must not be powered at the same time.",
+								],
+								confirmLabel: 'Reboot bridge',
+								onConfirm: () => xs.command(XS_CMD.bootsel),
+							})}
 					>
-						{#each XS_GYRO_MODES as name, i (i)}<option value={i}>{name}</option>{/each}
-					</select>
-				</label>
-				<label class="mb-3 block">
-					<div class="mb-1 text-sm">Horizontal axis</div>
-					<select
-						class="select"
-						value={v[XS_FIELD.gyroAxis]}
-						onchange={(e) => xs.set(XS_FIELD.gyroAxis, +e.currentTarget.value)}
-					>
-						{#each XS_GYRO_AXES as name, i (i)}<option value={i}>{name}</option>{/each}
-					</select>
-				</label>
-				{#each SLIDERS as s (s.f)}
-					<label class="mb-3 block">
-						<div class="mb-1 flex items-center justify-between text-sm">
-							<span>{s.label}</span>
-							<span class="text-secondary-700-300 tabular-nums">{s.fmt(v[s.f])}</span>
-						</div>
-						<input
-							type="range"
-							class="w-full"
-							min={s.min}
-							max={s.max}
-							step="1"
-							value={v[s.f]}
-							oninput={(e) => xs.preview(s.f, +e.currentTarget.value)}
-							onchange={(e) => xs.set(s.f, +e.currentTarget.value)}
-						/>
-					</label>
-				{/each}
-				<div class="flex flex-col gap-2">
-					<Toggle
-						label="Invert horizontal"
-						checked={!!(v[XS_FIELD.gyroInvert] & 1)}
-						onChange={(on) => setBit(XS_FIELD.gyroInvert, 1, on)}
-					/>
-					<Toggle
-						label="Invert vertical"
-						checked={!!(v[XS_FIELD.gyroInvert] & 2)}
-						onChange={(on) => setBit(XS_FIELD.gyroInvert, 2, on)}
-					/>
+						RP2040 → bootloader
+					</button>
 				</div>
-			{:else}
-				<p class="text-app-muted text-sm">
-					{r ? `The puck has settings table v${r.version}; update the nRF firmware.` : 'Loading…'}
-				</p>
-			{/if}
-		</Panel>
-
-		<Panel title="Steam Controller" disabled={!v}>
-			{#if v}
-				<div class="mb-3 flex flex-col gap-2">
-					<Toggle
-						label="Left pad as left stick"
-						checked={!!(v[XS_FIELD.padSticks] & 1)}
-						onChange={(on) => setBit(XS_FIELD.padSticks, 1, on)}
-					/>
-					<Toggle
-						label="Right pad as right stick"
-						checked={!!(v[XS_FIELD.padSticks] & 2)}
-						onChange={(on) => setBit(XS_FIELD.padSticks, 2, on)}
-					/>
-					<Toggle
-						label="Console rumble also on the Xbox controller"
-						checked={!!(v[XS_FIELD.rumbleToPad] & 1)}
-						onChange={(on) => setBit(XS_FIELD.rumbleToPad, 1, on)}
-					/>
-				</div>
-				<div class="grid grid-cols-2 gap-3">
-					{#each PADDLES as pd (pd.f)}
-						<label class="block">
-							<div class="mb-1 text-sm">{pd.label}</div>
-							<select class="select" value={v[pd.f]} onchange={(e) => xs.set(pd.f, +e.currentTarget.value)}>
-								{#each XS_ACTIONS as name, i (i)}<option value={i}>{name}</option>{/each}
-							</select>
-						</label>
-					{/each}
-				</div>
-				<button
-					type="button"
-					class="btn preset-tonal-surface btn-sm mt-4"
-					onclick={() =>
-						(confirming = {
-							title: 'Restore defaults',
-							body: ['Every SeriousPuck XS setting goes back to its default.'],
-							confirmLabel: 'Restore',
-							onConfirm: () => xs.restoreDefaults(),
-						})}
-				>
-					Restore defaults
-				</button>
 			{/if}
 		</Panel>
 

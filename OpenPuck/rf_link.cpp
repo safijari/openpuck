@@ -3558,6 +3558,8 @@ uint8_t rfConnTx(uint8_t ch, uint8_t s1, const uint8_t *payload, uint8_t plen,
 									    [g_curSlot] &&
 								    millis() - steamDownMs[g_curSlot] <
 									    1000u &&
+								    WAKE_ON_PRESS(
+									    g_usbMode) &&
 								    USBDevice
 									    .suspended()) {
 									USBDevice
@@ -4302,7 +4304,8 @@ void rfLinkTask()
 		// remote wakeup on new RF controller connection (any slot)
 		static bool wasRfConn = false;
 		bool nowRfConn = anySlotLinkUp();
-		if (nowRfConn && !wasRfConn && USBDevice.suspended()) {
+		if (nowRfConn && !wasRfConn && WAKE_ON_PRESS(g_usbMode) &&
+		    USBDevice.suspended()) {
 			USBDevice.remoteWakeup();
 			ledWakePulse();
 			// post-resume nudge (host needs real input to actually wake)

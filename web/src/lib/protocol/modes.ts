@@ -110,7 +110,7 @@ export const MODES: ModeDef[] = [
 		detail:
 			'SeriousPuck XS build only. The puck shows the console a wired Xbox One controller and relays its ' +
 			'authentication to a real Xbox controller on the RP2040 USB host bridge. Like the other console modes ' +
-			'this drops WebUSB; back4 + A chords back to Steam mode. Settings are on the Xbox Series page.',
+			'this drops WebUSB; back4 + A chords back to Steam mode. Settings are on the Mapping page, Xbox Series tab.',
 		tags: ['console', 'gyro'],
 		requiresCap: 'xs',
 	},

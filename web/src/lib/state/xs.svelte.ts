@@ -35,7 +35,7 @@ class XsState {
 	private versionWarned = false;
 
 	get capable() {
-		return device.connected && !device.isDongle && !device.overBle && !!device.caps?.xs;
+		return device.connected && !device.isDongle && !!device.caps?.xs;
 	}
 
 	get gyro(): XsGyroConfig | null {
@@ -78,10 +78,14 @@ class XsState {
 		}
 	}
 
-	/** Refresh; with hello, ask the bridge for a fresh HostStatus first. */
+	/**
+	 * Refresh; with hello, ask the bridge for a fresh HostStatus first. The puck
+	 * refuses bridge commands over Bluetooth and would never answer; the bridge
+	 * reports once a second by itself, which is what the page shows then.
+	 */
 	async load(hello = false) {
 		this.lastLoad = Date.now();
-		if (hello) {
+		if (hello && !device.overBle) {
 			await this.exchange([XS_OP.command, XS_CMD.hello]);
 			await sleep(150);
 		}
@@ -108,6 +112,7 @@ class XsState {
 	}
 
 	command(cmd: number) {
+		if (device.overBle) return;
 		return this.exchange([XS_OP.command, cmd]);
 	}
 

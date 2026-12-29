@@ -1,12 +1,12 @@
 # SeriousPuck XS: Steam Controller on an Xbox Series X|S
 
-A wired Xbox One / Series controller mode for OpenPuck (`MODE_XBONE`, 14) on a Seeed XIAO
+A wired Xbox One / Series controller mode for OpenPuck (`MODE_XBONE`, 15) on a Seeed XIAO
 nRF52840, plus a XIAO RP2040 that answers the console's authentication with a real Xbox
 controller.
 
 ```
 Steam Controller ~~2.4 GHz~~> XIAO nRF52840 (OpenPuck) --USB-C--> Xbox console
-                                     |  UART 1 Mbaud (D2/D3)
+                                     |  UART 1 Mbaud (D6/D7)
                               XIAO RP2040 (USB host bridge) --USB-C (OTG)--> original Xbox pad (auth)
 ```
 
@@ -46,7 +46,7 @@ Needs what `make build` needs (arduino-cli with the Adafruit nRF52 core, adafrui
 make xs          # build/xs/seriouspuck-nrf52840-xiao.uf2 + seriouspuck-rp2040-bridge.uf2
 make xs-nrf XS_SD=6   # build/xs/seriouspuck-nrf52840-xiao-sd6.uf2, bootloader with S140 6.1.1
 make xs-test     # host unit tests, no SDK needed
-make xs XS_UART=d6d7   # both images with the UART on D6/D7 instead of D2/D3
+make xs XS_UART=d2d3   # both images with the UART on D2/D3 instead of D6/D7
 ```
 
 Settings are edited in the WebUSB panel (Steam mode, **SeriousPuck XS** card) and stored on the nRF
@@ -72,10 +72,13 @@ The boards are stacked, same orientation, nRF52840 on top, on four pins:
 
 | nRF52840 (top) | RP2040 (bottom) | |
 | --- | --- | --- |
-| D2 (P0.28) = RX | D2 (GP28) = TX | UART 1 Mbaud, 3.3 V |
-| D3 (P0.29) = TX | D3 (GP29) = RX | UART |
+| D6 (P1.11) = RX | D6 (GP0) = TX | UART 1 Mbaud, 3.3 V |
+| D7 (P1.12) = TX | D7 (GP1) = RX | UART |
 | GND | GND | |
 | 5V | 5V | console 5 V on to the RP2040 and its USB host port |
+
+If a D6 or D7 pad is damaged, build with `XS_UART=d2d3` and use D2 (P0.28 RX / GP28 TX) and D3 (P0.29
+TX / GP29 RX) instead. Both boards need the same choice.
 
 3V3 stays unconnected. Leave D9 and D10 free as well: the build uses the Feather pin map, which
 drives those XIAO pads (D9 high, D10 = OpenPuck's status LED).
@@ -146,6 +149,6 @@ without an announce, power on, LED, rumble on); auth then goes console -> nRF ->
 `GipFromPad` -> nRF -> console, and the pad produces both the answers and the ACKs. Console rumble
 goes to the Steam Controller and, unless switched off in the panel, also to the pad (`GipToPad`).
 
-`tools/sp_uart.py sniff PORT` prints the frames on one wire (adapter RX on nRF D3 or RP2040 D2, GND to
-GND). `tools/sp_uart.py bridge PORT` talks to a bare RP2040 (adapter TX -> RP D3, RX <- RP D2) and asks for
+`tools/sp_uart.py sniff PORT` prints the frames on one wire (adapter RX on nRF D7 or RP2040 D6, GND to
+GND). `tools/sp_uart.py bridge PORT` talks to a bare RP2040 (adapter TX -> RP D7, RX <- RP D6) and asks for
 its status every second.

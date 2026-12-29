@@ -21,6 +21,10 @@ enum XboxButton : uint32_t {
 	XboxDpadLeft = 1u << 12,
 	XboxDpadRight = 1u << 13,
 	XboxGuide = 1u << 14,
+	XboxShare = 1u << 15,
+	// Triggers as targets of a remapped button; Mapper::map() turns them into a full pull.
+	XboxLT = 1u << 16,
+	XboxRT = 1u << 17,
 };
 
 // When the gyro steers the right stick.
@@ -30,10 +34,26 @@ enum class GyroMode : uint8_t {
 	// while a thumb rests on the right trackpad (the pad then does not drive the stick)
 	RightPadTouch = 2,
 	AimTrigger = 3, // while LT is pulled (aiming)
+	// while the capacitive grips are held
+	AnyGrip = 4,
+	LeftGrip = 5,
+	RightGrip = 6,
+	BothGrips = 7,
 };
 
 // Which rotation turns the camera left/right.
 enum class GyroAxis : uint8_t { Yaw = 0, Roll = 1 };
+
+enum class PadUse : uint8_t {
+	Off,
+	LeftStick,
+	RightStick,
+	Dpad4,
+	Dpad8,
+	// Right pad only: the right stick follows the finger's speed instead of
+	// its position, so a resting finger holds the camera still.
+	MouseStick,
+};
 
 struct MapperConfig {
 	// Gyro -> right stick ("gyro as mouse"). The stick deflection follows the controller's
@@ -55,11 +75,19 @@ struct MapperConfig {
 	bool gyro_invert_x = false, gyro_invert_y = false;
 	// LT above this activates GyroMode::AimTrigger
 	uint16_t aim_trigger_threshold = 0x4000;
-	// A touched trackpad moves the stick on its side (absolute position).
-	bool left_pad_stick = true, right_pad_stick = true;
+	// What a touched trackpad drives.
+	PadUse left_pad = PadUse::LeftStick, right_pad = PadUse::RightStick;
+	// PadUse::MouseStick: finger speed for full deflection, and the stick
+	// fraction added to cross the game's dead zone.
+	float pad_mouse_full_mm_s = 150.0f;
+	float pad_mouse_deadzone_offset = 0.2f;
+	// Swaps A/B and X/Y of the face buttons; remapped buttons keep their target.
+	bool swap_ab_xy = false;
 	float left_pad_sensitivity = 1.0f, right_pad_sensitivity = 1.0f;
 	// Xbox buttons the four back paddles press (0 = unmapped).
 	uint32_t paddle_l4 = 0, paddle_l5 = 0, paddle_r4 = 0, paddle_r5 = 0;
+	// Same for the QAM (3 dots) button.
+	uint32_t qam = 0;
 	// Input older than this (receiver clock) is treated as lost: all outputs neutral.
 	uint32_t stale_timeout_us = 30000;
 };
@@ -72,6 +100,13 @@ struct XboxState {
 
 // Combines two input sources: buttons are OR'ed, sticks added (clamped), triggers take the larger.
 XboxState combine(const XboxState &a, const XboxState &b);
+
+// Xbox buttons pressed through the remapped buttons (back paddles, QAM), including the virtual
+// XboxLT / XboxRT.
+uint32_t remapped_buttons(const MapperConfig &config, uint32_t steam_buttons);
+
+// LT counts as held for GyroMode::AimTrigger, whether pulled or pressed by a remapped button.
+bool aim_held(const MapperConfig &config, uint32_t steam_buttons, uint16_t lt);
 
 // Translates Steam Controller button bits to the Xbox mask (paddles excluded).
 uint32_t translate_buttons(uint32_t steam_buttons);
@@ -112,6 +147,7 @@ class Mapper {
     private:
 	bool gyro_active(const Input &in) const;
 	void update_gyro(const Input &in, float dt_us);
+	void update_pad_mouse(const Input &in, float dt_us, bool resumed);
 
 	MapperConfig config_;
 	Input input_{};
@@ -127,6 +163,12 @@ class Mapper {
 	float still_us_ = 0;
 	// smoothed stick-space rotation speed, dps
 	float vel_x_ = 0, vel_y_ = 0;
+
+	// PadUse::MouseStick state, raw pad counts
+	bool pad_touching_ = false;
+	float pad_touch_us_ = 0;
+	float pad_anchor_x_ = 0, pad_anchor_y_ = 0;
+	float pad_vel_x_ = 0, pad_vel_y_ = 0; // smoothed, mm/s
 };
 
 } // namespace seriouspuck

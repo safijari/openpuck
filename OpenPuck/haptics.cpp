@@ -43,6 +43,9 @@ bool g_hapticRelay = true;
 // Per-slot reconnect block. 0 = idle; non-zero = drop haptics aimed at this slot until millis() catches up.
 unsigned long g_hapticBlockUntil[NSLOT] = { 0 };
 
+// Last time every controller was told to switch off, 0 = never.
+static unsigned long s_shutdownMs = 0;
+
 // Controller power-off. CONFIRMED from a real Windows USB capture of the Valve puck: Steam's "turn off
 // controller" is the single feature-0x01 command 0x9F with payload ASCII "off!" (6F 66 66 21). The dongle
 // forwards host feature reports verbatim, so the controller acts on report 0x9F directly -- we relay it the
@@ -50,6 +53,8 @@ unsigned long g_hapticBlockUntil[NSLOT] = { 0 };
 // leave the controller on.
 void hapticSendShutdown(uint8_t slot)
 {
+	if (slot == 0xFF)
+		s_shutdownMs = millis() | 1;
 	static const uint8_t OFF[4] = { 0x6f, 0x66, 0x66, 0x21 }; // "off!"
 	// slot-targeted: Steam's 0x9F arrives on ONE controller's interface and must power off only that
 	// controller (broadcasting it killed every connected controller when the user turned off one). The
@@ -938,7 +943,11 @@ void hapticTask()
 	// short-Steam-press remote wakeup stays available (see haptics.h). Disarm either way so re-enabling it
 	// mid-suspend can't fire late.
 	if (suspArmed && vbus && (millis() - suspSinceMs) >= SUSPEND_OFF_MS) {
-		if (g_suspendOff)
+		// An Xbox orders the power-off itself shortly before it suspends the
+		// port. A controller that is on by now was switched on by the user.
+		const bool done = s_shutdownMs &&
+				  millis() - s_shutdownMs < 2 * SUSPEND_OFF_MS;
+		if (g_suspendOff && !done)
 			hapticSendShutdown();
 		suspArmed = false; // fire once per suspend
 	}

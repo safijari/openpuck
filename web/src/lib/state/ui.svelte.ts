@@ -11,11 +11,10 @@ import KeyboardIcon from '@lucide/svelte/icons/keyboard';
 import RadioIcon from '@lucide/svelte/icons/radio';
 import VibrateIcon from '@lucide/svelte/icons/vibrate';
 import WaypointsIcon from '@lucide/svelte/icons/waypoints';
-import JoystickIcon from '@lucide/svelte/icons/joystick';
 import type { Component } from 'svelte';
 
 export type SectionId =
-	'overview' | 'modes' | 'mapping' | 'feel' | 'desktop' | 'xbox' | 'firmware' | 'diagnostics' | 'pairing' | 'sniffer';
+	'overview' | 'modes' | 'mapping' | 'feel' | 'desktop' | 'firmware' | 'diagnostics' | 'pairing' | 'sniffer';
 
 export interface SectionDef {
 	id: SectionId;
@@ -39,8 +38,6 @@ export const SECTIONS: SectionDef[] = [
 	{ id: 'mapping', label: 'Mapping', icon: WaypointsIcon },
 	{ id: 'feel', label: 'Feel', icon: VibrateIcon },
 	{ id: 'desktop', label: 'Desktop', icon: KeyboardIcon },
-	// SeriousPuck XS firmware only (blob cap xs): mode 15 settings and the RP2040 bridge.
-	{ id: 'xbox', label: 'Xbox Series', icon: JoystickIcon },
 	{ id: 'firmware', label: 'Firmware', icon: HardDriveDownloadIcon, beta: true },
 	{ id: 'diagnostics', label: 'Diagnostics', icon: ActivityIcon },
 	// Pairing drives Valve pucks, OpenPucks and USB/wireless controllers over
@@ -64,7 +61,6 @@ const SECTION_IDS = new Set<string>([
 	'mapping',
 	'feel',
 	'desktop',
-	'xbox',
 	'firmware',
 	'diagnostics',
 	'pairing',
@@ -75,16 +71,9 @@ const SECTION_IDS = new Set<string>([
  * The sections worth offering for what is connected. A dongle has only a few;
  * over Bluetooth the puck refuses firmware images, so that section goes too.
  */
-export function sectionsFor(link: {
-	isDongle: boolean;
-	hideUsbOnly: boolean;
-	caps?: { xs: boolean } | null;
-}): SectionDef[] {
+export function sectionsFor(link: { isDongle: boolean; hideUsbOnly: boolean }): SectionDef[] {
 	return SECTIONS.filter(
-		(s) =>
-			(!link.isDongle || DONGLE_SECTIONS.includes(s.id)) &&
-			!(link.hideUsbOnly && (s.id === 'firmware' || s.id === 'xbox')) &&
-			(s.id !== 'xbox' || !!link.caps?.xs),
+		(s) => (!link.isDongle || DONGLE_SECTIONS.includes(s.id)) && !(link.hideUsbOnly && s.id === 'firmware'),
 	);
 }
 

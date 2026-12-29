@@ -177,6 +177,15 @@ void test_auth_relay_and_input()
 					      (input->data[17] << 8)),
 			 32767);
 	}
+	if (input)
+		CHECK_EQ(input->data[18], 0);
+	XboxState share;
+	share.buttons = XboxShare;
+	uint8_t report[kMaxGipSize];
+	const uint16_t len = GipDevice::input_report(share, 1, report);
+	// hosts look for Share 18 bytes before the end of the packet
+	CHECK_EQ(report[len - 18], 0x01);
+	CHECK_EQ(report[4] | report[5], 0);
 	// Unchanged state: nothing new is sent.
 	CHECK(drain(dev, now, s, 5).empty());
 }
@@ -203,6 +212,98 @@ void test_guide_virtual_keycode()
 	CHECK(key != nullptr);
 	if (key)
 		CHECK_EQ(key->data[4], 0x00);
+}
+
+int count(const std::vector<GipPacket> &sent, uint8_t command)
+{
+	int n = 0;
+	for (const auto &p : sent)
+		n += p.data[0] == command;
+	return n;
+}
+
+void test_guide_repeats_until_acked()
+{
+	GipDevice dev;
+	uint32_t now = 0;
+	dev.reset(now);
+	dev.set_pad_ready(true);
+	XboxState s;
+	s.buttons = XboxGuide;
+	// Held since before the session, as when it woke the console.
+	drain(dev, now, s, 600);
+	const uint8_t done[] = { GIP_AUTH, 0x20, 0x07, 0x02, 0x01, 0x00 };
+	dev.on_console_packet(done, sizeof(done));
+	dev.to_pad().clear();
+	CHECK_EQ(count(drain(dev, now, s, 300), GIP_VIRTUAL_KEYCODE), 0);
+	drain(dev, now, {}, 5);
+
+	auto sent = drain(dev, now, s, 50);
+	CHECK_EQ(count(sent, GIP_VIRTUAL_KEYCODE), 2);
+	const GipPacket *key = find(sent, GIP_VIRTUAL_KEYCODE);
+	CHECK(key && key->data[1] == 0x30 && key->data[4] == 0x01);
+	const uint8_t ack[] = { GIP_ACK_RESPONSE,
+				0x20,
+				3,
+				9,
+				0,
+				GIP_VIRTUAL_KEYCODE,
+				0x20,
+				2,
+				0,
+				0,
+				0,
+				0,
+				0 };
+	dev.on_console_packet(ack, sizeof(ack));
+	CHECK_EQ(count(drain(dev, now, s, 300), GIP_VIRTUAL_KEYCODE), 0);
+
+	// A console that never answers gets a few repeats, all of the release.
+	sent = drain(dev, now, {}, 1000);
+	CHECK_EQ(count(sent, GIP_VIRTUAL_KEYCODE), 5);
+	uint8_t last = 0;
+	for (const auto &p : sent) {
+		if (p.data[0] != GIP_VIRTUAL_KEYCODE)
+			continue;
+		CHECK_EQ(p.data[4], 0x00);
+		CHECK(p.data[2] != last);
+		last = p.data[2];
+	}
+}
+
+void test_announce_repeats_until_answered()
+{
+	GipDevice dev;
+	uint32_t now = 70000;
+	dev.reset(now);
+	std::vector<GipPacket> hello;
+	for (const auto &p : drain(dev, now, {}, 2100))
+		if (p.data[0] == GIP_ANNOUNCE)
+			hello.push_back(p);
+	CHECK_EQ(hello.size(), 4u);
+	for (size_t i = 0; i < hello.size(); i++) {
+		CHECK_EQ(hello[i].data[2], i + 1);
+		CHECK(!std::memcmp(hello[i].data + 4, hello[0].data + 4, 28));
+	}
+	const uint8_t ask[] = { GIP_DEVICE_DESCRIPTOR, 0x20, 1, 0 };
+	dev.on_console_packet(ask, sizeof(ask));
+	CHECK_EQ(count(drain(dev, now, {}, 5000), GIP_ANNOUNCE), 0);
+}
+
+void test_quiesce_stops_rumble()
+{
+	GipDevice dev;
+	dev.reset(0);
+	const uint8_t rumble[] = { GIP_CMD_RUMBLE, 0, 1, 9,  0,
+				   0x0F,	   0, 0, 50, 60,
+				   0xFF,	   0, 0 };
+	dev.on_console_packet(rumble, sizeof(rumble));
+	CHECK_EQ(dev.take_rumble().left, 50);
+	const uint8_t quiesce[] = { GIP_POWER_MODE_DEVICE_CONFIG, 0x20, 2, 1,
+				    0x05 };
+	dev.on_console_packet(quiesce, sizeof(quiesce));
+	CHECK(dev.rumble_changed());
+	CHECK_EQ(dev.take_rumble().left, 0);
 }
 
 void test_keepalive()
@@ -232,6 +333,20 @@ void test_reconnect_when_pad_arrives_late()
 	dev.set_pad_ready(true);
 	CHECK(dev.take_reconnect_request());
 	CHECK(!dev.take_reconnect_request());
+}
+
+void test_power_off()
+{
+	GipDevice dev;
+	dev.reset(0);
+	const uint8_t on[] = { GIP_POWER_MODE_DEVICE_CONFIG, 0x20, 1, 1, 0x00 };
+	dev.on_console_packet(on, sizeof(on));
+	CHECK(!dev.take_power_off());
+	const uint8_t off[] = { GIP_POWER_MODE_DEVICE_CONFIG, 0x20, 2, 1,
+				0x04 };
+	dev.on_console_packet(off, sizeof(off));
+	CHECK(dev.take_power_off());
+	CHECK(!dev.take_power_off());
 }
 
 void test_rumble()
@@ -426,15 +541,115 @@ void test_parse_pad_reports()
 	CHECK(!parse_guide(buf + 1, 6, pressed));
 }
 
+void test_pad_restart()
+{
+	using Step = PadRestart::Step;
+	// The nRF rebooted: the controller may still hold the last session.
+	PadRestart warm;
+	warm.console_opened();
+	CHECK(warm.take(0) == Step::None); // no status yet
+	warm.status(true);
+	CHECK(warm.take(10) == Step::Reset);
+	CHECK(warm.take(20) == Step::None);
+	warm.status(false);
+	warm.status(true);
+	CHECK(warm.take(9000) == Step::None);
+	// Opened again without auth in between: nothing to undo.
+	warm.console_opened();
+	CHECK(warm.take(9010) == Step::None);
+	warm.auth_relayed();
+	warm.console_opened();
+	CHECK(warm.take(9020) == Step::Reset);
+	// It never comes back: one more try.
+	warm.status(false);
+	CHECK(warm.take(10000) == Step::None);
+	CHECK(warm.take(12100) == Step::Retry);
+	CHECK(warm.take(20000) == Step::None);
+
+	// Everything powered up together: the controller starts fresh.
+	PadRestart cold;
+	cold.console_opened();
+	cold.status(false);
+	CHECK(cold.take(0) == Step::None);
+	cold.status(true);
+	cold.console_opened();
+	CHECK(cold.take(10) == Step::None);
+}
+
+void test_session_guard()
+{
+	// Standby that only suspends and resumes the port.
+	SessionGuard a;
+	a.opened(0);
+	a.auth_relayed();
+	a.auth_completed();
+	CHECK_EQ((int)a.tick(60000, false), 0);
+	CHECK_EQ((int)a.tick(61000, true), 0);
+	CHECK_EQ((int)a.tick(900000, false), 0);
+	CHECK_EQ((int)a.tick(902000, false), 0);
+	CHECK_EQ((int)a.tick(903100, false), (int)SessionGuard::Standby);
+	CHECK_EQ((int)a.tick(920000, false), 0); // once
+
+	// The console enumerates again by itself: hands off.
+	a.opened(920000);
+	a.tick(930000, true);
+	a.tick(940000, false);
+	a.opened(941000);
+	a.answered();
+	CHECK_EQ((int)a.tick(950000, false), 0);
+
+	// Switched off with the port left running, then back.
+	a.power_off(960000);
+	a.console_packet(961000);
+	CHECK_EQ((int)a.tick(970000, false), 0);
+	a.console_packet(990000);
+	CHECK_EQ((int)a.tick(990001, false), 0);
+	CHECK_EQ((int)a.tick(993100, false), (int)SessionGuard::Standby);
+
+	// Woken, enumerated, but silent: retried until it answers.
+	SessionGuard c;
+	c.opened(0);
+	CHECK_EQ((int)c.tick(60000, false), 0); // not after a plain plug-in
+	c.tick(61000, true);
+	c.tick(70000, false);
+	c.opened(70200);
+	CHECK_EQ((int)c.tick(76000, false), 0);
+	CHECK_EQ((int)c.tick(76300, false), (int)SessionGuard::Unanswered);
+	CHECK_EQ((int)c.tick(90000, false), 0);
+	c.opened(90000);
+	c.answered();
+	CHECK_EQ((int)c.tick(99000, false), 0);
+
+	// Stalled auth, with a limit; a host that never starts it is left alone.
+	SessionGuard b;
+	b.opened(0);
+	CHECK_EQ((int)b.tick(100000, false), 0);
+	uint32_t t = 100000;
+	for (int i = 0; i < 5; i++) {
+		b.opened(t);
+		b.auth_relayed();
+		CHECK_EQ((int)b.tick(t + 14000, false), 0);
+		t += 15100;
+		CHECK_EQ((int)b.tick(t, false),
+			 i < 3 ? (int)SessionGuard::AuthStalled : 0);
+	}
+}
+
 int main()
 {
+	test_session_guard();
+	test_pad_restart();
 	test_parse_pad_reports();
 	test_announce_then_descriptor();
 	test_idle_reports_until_auth();
 	test_auth_relay_and_input();
 	test_guide_virtual_keycode();
 	test_keepalive();
+	test_guide_repeats_until_acked();
+	test_quiesce_stops_rumble();
+	test_announce_repeats_until_answered();
 	test_reconnect_when_pad_arrives_late();
+	test_power_off();
 	test_rumble();
 	test_rumble_forwarded_to_pad();
 	test_host_kicks_descriptor_request();

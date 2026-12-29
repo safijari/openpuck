@@ -160,15 +160,15 @@ uf2:
 # Stacked Seeed XIAO nRF52840 (MODE_XBONE towards the console) + XIAO RP2040 (USB host bridge
 # for the auth controller). The XIAO bootloader carries S140 7.3.0, so the
 # app starts at 0x27000: Feather pin map with a linker script moved up 4 KB. XS_SD=6 builds
-# for a bootloader with S140 6.1.1 (stock Feather layout). The UART runs on pads D2/D3 of both
-# boards; XS_UART=d6d7 builds both images for D6/D7 instead.
+# for a bootloader with S140 6.1.1 (stock Feather layout). The UART runs on pads D6/D7 of both
+# boards; XS_UART=d2d3 builds both images for D2/D3 instead.
 XS_OUT ?= build/xs
 XS_SD ?= 7
-XS_UART ?= d2d3
-_XS_D6D7 = $(if $(filter d6d7,$(XS_UART)),1,0)
+XS_UART ?= d6d7
+_XS_D2D3 = $(if $(filter d2d3,$(XS_UART)),1,0)
 PICO_SDK_PATH ?= $(abspath ../pico-sdk)
 _XS_SD7 = $(if $(filter 7,$(XS_SD)),1)
-_XS_FLAGS = $(USB_EXTRA_FLAGS) -DSERIOUSPUCK=1 -DSP_UART_D6D7=$(_XS_D6D7) $(if $(_XS_SD7),-DFWUP_APP_BASE=0x27000UL)
+_XS_FLAGS = $(USB_EXTRA_FLAGS) -DSERIOUSPUCK=1 -DSP_UART_D2D3=$(_XS_D2D3) $(if $(_XS_SD7),-DFWUP_APP_BASE=0x27000UL)
 _XS_LD = $(if $(_XS_SD7),--build-property "build.ldscript=$(abspath SeriousPuck/nrf52840_s140_v7.ld)")
 _XS_NAME = seriouspuck-nrf52840-xiao$(if $(_XS_SD7),,-sd6)
 
@@ -190,7 +190,7 @@ xs-nrf:
 xs-bridge:
 	mkdir -p $(XS_OUT)
 	cmake -S SeriousPuck/bridge -B build/cache/xs-bridge -DCMAKE_BUILD_TYPE=Release \
-		-DPICO_SDK_PATH=$(PICO_SDK_PATH) -DSP_UART_D6D7=$(_XS_D6D7)
+		-DPICO_SDK_PATH=$(PICO_SDK_PATH) -DSP_UART_D2D3=$(_XS_D2D3)
 	cmake --build build/cache/xs-bridge --parallel
 	cp build/cache/xs-bridge/seriouspuck_bridge.uf2 $(XS_OUT)/seriouspuck-rp2040-bridge.uf2
 

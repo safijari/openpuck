@@ -5,6 +5,9 @@
 #include <InternalFileSystem.h>
 #include <string.h>
 #include <stddef.h> // offsetof (CFG_LEN_MIN, the short-file accept threshold)
+#if SERIOUSPUCK
+#include "xs_config.h"
+#endif
 using namespace Adafruit_LittleFS_Namespace;
 
 uint8_t g_usbMode = 0;
@@ -90,6 +93,15 @@ void applyActiveType()
 	g_ledBright = t.ledBright;
 	g_padStick[0] = g_padStickCfg[g_etype][0];
 	g_padStick[1] = g_padStickCfg[g_etype][1];
+#if SERIOUSPUCK
+	// Mode 15 shares ET_XBOX but has its own settings table; the haptics code reads these mirrors.
+	if (g_usbMode == MODE_XBONE) {
+		const uint8_t *v = xsConfig().v;
+		g_padHaptics = v[seriouspuck::XsPadHaptics];
+		g_rumble = v[seriouspuck::XsSteamRumble];
+		g_ledBright = v[seriouspuck::XsLedBright];
+	}
+#endif
 }
 // poll rate defaults to POLL_US_DEFAULT (250 Hz), matching the real Valve puck (see config.h). The
 // delivered report rate equals the poll rate (fresh IMU in every reply). Live-adjustable via console

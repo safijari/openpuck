@@ -51,6 +51,80 @@ void test_paddles()
 	CHECK_EQ(m.map(0).buttons, XboxA | XboxX | XboxY);
 }
 
+void test_remapped_triggers_and_qam()
+{
+	MapperConfig cfg = {};
+	cfg.gyro_mode = GyroMode::AimTrigger;
+	cfg.paddle_l4 = XboxLT;
+	cfg.paddle_r4 = XboxRT;
+	cfg.qam = XboxShare;
+	Mapper m(cfg);
+	Input in;
+	in.lt = 1000;
+	in.buttons = L4 | R4 | QAM;
+	m.push(in, 0);
+	const XboxState s = m.map(0);
+	CHECK_EQ(s.lt, 0xffff);
+	CHECK_EQ(s.rt, 0xffff);
+	// the virtual trigger bits stay out of the button mask
+	CHECK_EQ(s.buttons, (uint32_t)XboxShare);
+	// a paddle on LT aims like the trigger does
+	CHECK(aim_held(cfg, L4, 0));
+	CHECK(!aim_held(cfg, R4, 0));
+}
+
+void test_face_swap_leaves_paddles()
+{
+	MapperConfig cfg;
+	cfg.swap_ab_xy = true;
+	cfg.paddle_l4 = XboxA;
+	Mapper m(cfg);
+	Input in;
+	in.buttons = A | Y | LB;
+	m.push(in, 0);
+	CHECK_EQ(m.map(0).buttons, XboxB | XboxX | XboxLB);
+	in.buttons = B | X;
+	m.push(in, 0);
+	CHECK_EQ(m.map(0).buttons, XboxA | XboxY);
+	in.buttons = L4;
+	m.push(in, 0);
+	CHECK_EQ(m.map(0).buttons, (uint32_t)XboxA);
+}
+
+void test_left_pad_as_dpad()
+{
+	MapperConfig cfg;
+	cfg.left_pad = PadUse::Dpad8;
+	Mapper m(cfg);
+	Input in;
+	in.lx = 50;
+	const auto at = [&](int16_t x, int16_t y, uint32_t buttons) {
+		in.lpad_x = x;
+		in.lpad_y = y;
+		in.buttons = buttons;
+		m.push(in, 0);
+		return m.map(0);
+	};
+	CHECK_EQ(at(0, 30000, LPadTouch).buttons, (uint32_t)XboxDpadUp);
+	CHECK_EQ(at(0, -32768, LPadTouch).buttons, (uint32_t)XboxDpadDown);
+	CHECK_EQ(at(-30000, 5000, LPadTouch).buttons, (uint32_t)XboxDpadLeft);
+	CHECK_EQ(at(20000, 20000, LPadTouch).buttons,
+		 XboxDpadRight | XboxDpadUp);
+	CHECK_EQ(at(3000, -3000, LPadTouch).buttons, 0u); // centre
+	const XboxState released = at(30000, 0, 0);
+	CHECK_EQ(released.buttons, 0u);
+	// the physical stick keeps working, touched or not
+	CHECK_EQ(released.lx, 50);
+	CHECK_EQ(at(30000, 0, LPadTouch).lx, 50);
+
+	// four-way: never two directions, not even on an exact diagonal
+	cfg.left_pad = PadUse::Dpad4;
+	m = Mapper(cfg);
+	CHECK_EQ(at(20000, 19000, LPadTouch).buttons, (uint32_t)XboxDpadRight);
+	CHECK_EQ(at(-19000, -20000, LPadTouch).buttons, (uint32_t)XboxDpadDown);
+	CHECK_EQ(at(20000, 20000, LPadTouch).buttons, (uint32_t)XboxDpadUp);
+}
+
 void test_trigger_click()
 {
 	Mapper m;
@@ -82,6 +156,17 @@ void test_touchpad_as_stick()
 	m.push(in, 0);
 	s = m.map(0);
 	CHECK_EQ(s.rx, 50); // stick passes through when the pad is not touched
+
+	cfg = MapperConfig{};
+	cfg.left_pad = PadUse::RightStick;
+	cfg.right_pad = PadUse::Off;
+	Mapper crossed(cfg);
+	in.lpad_x = 7000;
+	in.buttons = LPadTouch | RPadTouch;
+	crossed.push(in, 0);
+	s = crossed.map(0);
+	CHECK_EQ(s.lx, 0);
+	CHECK_EQ(s.rx, 7000);
 }
 
 constexpr float kCpd = 16.384f; // default sensor counts per dps
@@ -105,6 +190,70 @@ MapperConfig linear_gyro(GyroMode mode)
 	cfg.gyro_deadzone_offset = 0.0f;
 	cfg.gyro_full_scale_dps = 360.0f;
 	return cfg;
+}
+
+// Slides a finger along x at `mm_s` for `frames` frames of 4 ms.
+void swipe(Mapper &m, Input &in, float mm_s, int frames, uint32_t *t)
+{
+	for (int i = 0; i < frames; i++) {
+		*t += 4000;
+		in.rpad_x = (int16_t)(in.rpad_x + mm_s * 2048 * 0.004f);
+		in.timestamp_us = *t;
+		m.push(in, *t);
+	}
+}
+
+void test_pad_mouse_stick()
+{
+	MapperConfig cfg;
+	cfg.right_pad = PadUse::MouseStick;
+	Mapper m(cfg);
+	uint32_t t = 0;
+	Input in;
+	in.buttons = RPadTouch;
+	in.rpad_x = -20000;
+	in.rpad_y = 15000;
+	// Position alone does nothing.
+	swipe(m, in, 0, 20, &t);
+	CHECK_EQ(m.map(t).rx, 0);
+	CHECK_EQ(m.map(t).ry, 0);
+
+	// Half the full speed: 20 % offset + half of the remaining 80 %.
+	swipe(m, in, 75, 25, &t);
+	const XboxState half = m.map(t);
+	CHECK(half.rx > 0.57f * 32767 && half.rx < 0.63f * 32767);
+	CHECK_EQ(half.ry, 0);
+
+	// The finger rests: the camera stops within 60 ms.
+	swipe(m, in, 0, 15, &t);
+	CHECK_EQ(m.map(t).rx, 0);
+	// Noise of a resting finger moves nothing.
+	for (int i = 0; i < 50; i++) {
+		in.rpad_x = (int16_t)(in.rpad_x + (i & 1 ? 200 : -200));
+		swipe(m, in, 0, 1, &t);
+		CHECK_EQ(m.map(t).rx, 0);
+	}
+
+	swipe(m, in, -400, 8, &t);
+	CHECK(m.map(t).rx < -32000);
+	in.buttons = 0;
+	swipe(m, in, 0, 1, &t);
+	CHECK_EQ(m.map(t).rx, 0);
+
+	// Landing somewhere else is not a movement, nor is a gap in the link.
+	in.buttons = RPadTouch;
+	in.rpad_x = 30000;
+	swipe(m, in, 0, 10, &t);
+	CHECK_EQ(m.map(t).rx, 0);
+	t += 100000;
+	in.rpad_x = -30000;
+	swipe(m, in, 0, 1, &t);
+	CHECK_EQ(m.map(t).rx, 0);
+
+	// It adds to the physical stick instead of replacing it.
+	in.rx = 5000;
+	swipe(m, in, 0, 1, &t);
+	CHECK_EQ(m.map(t).rx, 5000);
 }
 
 void test_gyro_needs_calibration_first()
@@ -194,6 +343,32 @@ void test_gyro_modes()
 	const XboxState s = pad.map(t - 4000);
 	CHECK(s.rx < -16000 && s.rx > -16800);
 
+	struct {
+		GyroMode mode;
+		bool left, right, both;
+	} const grips[] = {
+		{ GyroMode::AnyGrip, true, true, true },
+		{ GyroMode::LeftGrip, true, false, true },
+		{ GyroMode::RightGrip, false, true, true },
+		{ GyroMode::BothGrips, false, false, true },
+	};
+	for (const auto &g : grips) {
+		Mapper m(linear_gyro(g.mode));
+		in = Input{};
+		t = 0;
+		feed(m, in, 150, &t);
+		in.gyro_z = turning;
+		const auto active = [&](uint32_t buttons) {
+			in.buttons = buttons;
+			feed(m, in, 1, &t);
+			return m.map(t - 4000).rx != 0;
+		};
+		CHECK(!active(0));
+		CHECK_EQ(active(LGripTouch), g.left);
+		CHECK_EQ(active(RGripTouch), g.right);
+		CHECK_EQ(active(LGripTouch | RGripTouch), g.both);
+	}
+
 	Mapper off(linear_gyro(GyroMode::Off));
 	in = Input{};
 	t = 0;
@@ -245,8 +420,12 @@ int main()
 	test_no_input_is_neutral();
 	test_button_translation();
 	test_paddles();
+	test_remapped_triggers_and_qam();
+	test_face_swap_leaves_paddles();
+	test_left_pad_as_dpad();
 	test_trigger_click();
 	test_touchpad_as_stick();
+	test_pad_mouse_stick();
 	test_gyro_needs_calibration_first();
 	test_gyro_turns_with_the_controller();
 	test_gyro_invert_and_roll();

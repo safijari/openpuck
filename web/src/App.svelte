@@ -38,22 +38,12 @@
 		diagnostics: () => import('$lib/sections/Diagnostics.svelte'),
 		pairing: () => import('$lib/sections/Pairing.svelte'),
 		sniffer: () => import('$lib/sections/Sniffer.svelte'),
-		xbox: () => import('$lib/sections/XboxSeries.svelte'),
 	};
 
 	const Current = $derived(EAGER[ui.section as keyof typeof EAGER]);
 
 	/** Sections with nothing to show until a puck is attached. */
-	const NEEDS_PUCK = new Set<SectionId>([
-		'overview',
-		'modes',
-		'mapping',
-		'feel',
-		'desktop',
-		'xbox',
-		'firmware',
-		'diagnostics',
-	]);
+	const NEEDS_PUCK = new Set<SectionId>(['overview', 'modes', 'mapping', 'feel', 'desktop', 'firmware', 'diagnostics']);
 
 	// One-shot bootstrap. In an $effect this would read and write the same state
 	// and loop forever.
@@ -168,6 +158,24 @@
 									</button>
 								{/if}
 							</div>
+							{#if device.autoBle}
+								<div class="mt-4 flex items-center gap-3 text-sm">
+									<p>Waiting for {device.autoBle.name} over Bluetooth…</p>
+									<button
+										type="button"
+										class="btn preset-tonal-surface btn-sm"
+										onclick={() => device.setAutoBle(false)}
+									>
+										Stop
+									</button>
+								</div>
+								{#if device.autoBleLost}
+									<p class="text-warning-700-300 mt-2 max-w-lg text-xs">
+										The browser does not list it. Pick it again with Connect over Bluetooth. To avoid that after a page
+										reload, turn on “Use the new permissions backend for Web Bluetooth” in chrome://flags.
+									</p>
+								{/if}
+							{/if}
 							{#if bleSupported}
 								<p class="text-app-muted mt-3 max-w-lg text-xs">
 									Bluetooth reaches a puck that is plugged into something else — a console, a dock, a TV. It is off

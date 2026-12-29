@@ -1,7 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { GyroSim, XS_VERSION, gyroConfig, parseXsReply, shapeGyro } from '../xs';
+import {
+	GyroSim,
+	XS_ACTIONS,
+	XS_MOUSE_CHOICE,
+	XS_PAD,
+	XS_VERSION,
+	XS_PAD_CHOICES,
+	gyroConfig,
+	gyroGate,
+	parseXsReply,
+	shapeGyro,
+	xsHasExtras,
+	xsPadChoice,
+	xsWithPadChoice,
+} from '../xs';
 
-// Default table of xs_settings.cpp: gyro while LT is held, yaw, 360 dps full
+// A table as saved by a puck without the extra fields: gyro while LT is held, yaw, 360 dps full
 // scale, curve 70 %, dead-zone offset 20 %, smoothing 70 %, pads as sticks,
 // rumble on the pad, paddles unbound.
 const DEFAULTS = [3, 0, 10, 70, 20, 70, 0, 3, 1, 0, 0, 0, 0];
@@ -41,6 +55,8 @@ describe('parseXsReply', () => {
 			timestampUs: 123456,
 			rightPadTouched: false,
 			aimHeld: true,
+			leftGrip: false,
+			rightGrip: false,
 		});
 	});
 
@@ -80,6 +96,8 @@ describe('gyro mapping', () => {
 			timestampUs: ts,
 			rightPadTouched: false,
 			aimHeld: true,
+			leftGrip: false,
+			rightGrip: false,
 		});
 		let ts = 0;
 		for (let i = 0; i < 40; i++) sim.push(sample(20, (ts += 20000)), c);
@@ -96,9 +114,94 @@ describe('gyro mapping', () => {
 		let ts = 0;
 		for (let i = 0; i < 60; i++) {
 			const gz = i < 40 ? 0 : -2000;
-			sim.push({ gx: 0, gy: 0, gz, timestampUs: (ts += 20000), rightPadTouched: false, aimHeld: false }, c);
+			sim.push(
+				{
+					gx: 0,
+					gy: 0,
+					gz,
+					timestampUs: (ts += 20000),
+					rightPadTouched: false,
+					aimHeld: false,
+					leftGrip: false,
+					rightGrip: false,
+				},
+				c,
+			);
 		}
 		expect(sim.active).toBe(false);
 		expect(sim.rx).toBe(0);
+	});
+});
+
+describe('grip gates and appended fields', () => {
+	const sample = (leftGrip: boolean, rightGrip: boolean) => ({
+		gx: 0,
+		gy: 0,
+		gz: 0,
+		timestampUs: 0,
+		rightPadTouched: false,
+		aimHeld: false,
+		leftGrip,
+		rightGrip,
+	});
+
+	it('opens the gyro for the grips each mode asks for', () => {
+		const open = (mode: number) =>
+			[sample(false, false), sample(true, false), sample(false, true), sample(true, true)].map((s) =>
+				gyroGate(mode, s),
+			);
+		expect(open(4)).toEqual([false, true, true, true]);
+		expect(open(5)).toEqual([false, true, false, true]);
+		expect(open(6)).toEqual([false, false, true, true]);
+		expect(open(7)).toEqual([false, false, false, true]);
+	});
+
+	it('tells a table without the appended fields from a full one', () => {
+		expect(xsHasExtras(DEFAULTS)).toBe(false);
+		expect(xsHasExtras([...DEFAULTS, 16, 0, 1, 0, 1])).toBe(true);
+	});
+
+	it('numbers the actions like XsAction', () => {
+		expect([XS_ACTIONS[9], XS_ACTIONS[15], XS_ACTIONS[16], XS_ACTIONS[17], XS_ACTIONS[18]]).toEqual([
+			'Menu (Start)',
+			'Guide (Xbox)',
+			'Share',
+			'LT',
+			'RT',
+		]);
+	});
+});
+
+describe('trackpad choices', () => {
+	it('round-trips every choice without touching the other trackpad', () => {
+		XS_PAD_CHOICES.forEach((bits, p) => {
+			const pad = p as 0 | 1;
+			const other = (1 - p) as 0 | 1;
+			bits.forEach((_, choice) => {
+				const next = xsWithPadChoice(xsWithPadChoice(0, other, 2), pad, choice);
+				expect(xsPadChoice(next, pad)).toBe(choice);
+				expect(xsPadChoice(next, other)).toBe(2);
+			});
+		});
+	});
+
+	it('reads tables saved before the crossed choices', () => {
+		expect([xsPadChoice(3, 0), xsPadChoice(3, 1)]).toEqual([1, 2]);
+		expect(xsPadChoice(7, 0)).toBe(3);
+		expect(xsPadChoice(XS_PAD.rightToMouseStick | XS_PAD.rightToRight, 1)).toBe(XS_MOUSE_CHOICE);
+	});
+});
+
+describe('console state', () => {
+	it('is read from the bytes after the gyro sample, and absent on older firmware', () => {
+		const old = reply();
+		expect(parseXsReply(old)?.console).toBeNull();
+		const p = new Uint8Array([...old, 1 | 4, 3, 0x2c, 0x01]);
+		expect(parseXsReply(p)?.console).toEqual({
+			configured: true,
+			suspended: false,
+			authDone: true,
+			packets: 300,
+		});
 	});
 });

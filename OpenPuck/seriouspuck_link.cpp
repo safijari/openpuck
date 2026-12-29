@@ -17,14 +17,14 @@
 #include <nrf_gpio.h>
 #include <string.h>
 
-// XIAO pads, pin to pin with the RP2040: D3 = P0.29 (TX) to GP29 (UART0 RX), D2 = P0.28 (RX) from
-// GP28 (UART0 TX). SP_UART_D6D7 (make xs XS_UART=d6d7) uses D7 = P1.12 / D6 = P1.11 to GP1 / GP0.
-#if SP_UART_D6D7
-#define SP_UART_TX_PIN NRF_GPIO_PIN_MAP(1, 12)
-#define SP_UART_RX_PIN NRF_GPIO_PIN_MAP(1, 11)
-#else
+// XIAO pads, pin to pin with the RP2040: D7 = P1.12 (TX) to GP1 (UART0 RX), D6 = P1.11 (RX) from
+// GP0 (UART0 TX). SP_UART_D2D3 (make xs XS_UART=d2d3) uses D3 = P0.29 / D2 = P0.28 to GP29 / GP28.
+#if SP_UART_D2D3
 #define SP_UART_TX_PIN NRF_GPIO_PIN_MAP(0, 29)
 #define SP_UART_RX_PIN NRF_GPIO_PIN_MAP(0, 28)
+#else
+#define SP_UART_TX_PIN NRF_GPIO_PIN_MAP(1, 12)
+#define SP_UART_RX_PIN NRF_GPIO_PIN_MAP(1, 11)
 #endif
 // Free resources on this build: TIMER3/TIMER4 and PPI 13..16 belong to OpenPuck's RF code.
 #ifndef SP_PPI_CHANNEL

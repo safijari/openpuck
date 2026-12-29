@@ -32,6 +32,20 @@ enum {
 // Also shown on the XIAO RGB LED: red blink, red, blue, green.
 uint8_t xboneAuthState();
 
+// What the console makes of the USB side, for the panel.
+struct XboneUsbStatus {
+	// bit 0 configured, 1 suspended, 2 controller interface open,
+	// 3 reconnected after standby, 4 reconnected after stalled auth,
+	// 5 reconnected because a woken console did not answer
+	uint8_t flags;
+	uint16_t consolePackets;
+};
+XboneUsbStatus xboneUsbStatus();
+
+// Whether mode 15's "while LT held" gyro gate is open for this input, for the panel's gyro tester.
+struct PuckInput;
+bool xboneAimHeld(const PuckInput &in);
+
 const usbd_class_driver_t *xboneClassDriver(void);
 // Microsoft OS 1.0 descriptors (Windows loads its GIP driver from them; the console ignores them).
 bool xboneVendorControlXfer(uint8_t rhport, uint8_t stage,

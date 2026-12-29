@@ -23,9 +23,12 @@
 #include "src/seriouspuck/gip.hpp"
 #include "src/seriouspuck/mapper.hpp"
 #include "seriouspuck_link.h"
+#include "steam_commands.h"
 #include "triton.h"
 #include "usb_tx.h"
+#include "fault_diag.h"
 #include "xs_config.h"
+#include "xs_log.h"
 
 namespace sp = seriouspuck;
 
@@ -33,6 +36,14 @@ XboneController g_xboneCtl;
 
 static constexpr unsigned long kLinkTimeoutMs = 300; // same as anySlotLinkUp()
 static constexpr unsigned long kReconnectGapMs = 250;
+static constexpr uint32_t kWakeHoldMs = 700;
+// The controller may link up again for a moment after it was told to switch
+// off, and that must not start the console again.
+static constexpr uint32_t kWakeOffMs = 3000;
+static constexpr uint32_t kWakeUnlinkedMs = 1500;
+// The console may not take the first wakeup while it is still going to sleep.
+static constexpr uint32_t kWakeRetryMs = 1000;
+static constexpr uint8_t kWakeTries = 5;
 static constexpr unsigned long kHelloPeriodMs = 1000;
 
 // XIAO nRF52840 RGB LED, active low. OpenPuck's own status LED is on the Feather pins, so these
@@ -42,6 +53,9 @@ static const uint32_t kLedGreen = NRF_GPIO_PIN_MAP(0, 30);
 static const uint32_t kLedBlue = NRF_GPIO_PIN_MAP(0, 6);
 
 static sp::GipDevice s_gip;
+static sp::PadRestart s_padRestart;
+static sp::SessionGuard s_session;
+static uint8_t s_reconnects = 0; // SessionGuard::Reason bits, since boot
 static sp::Mapper s_mapper;
 static sp::XboxState s_state{}; // combined output, read by the IN drain
 static sp::XboxState s_pad{}; // the real controller behind the bridge
@@ -53,6 +67,8 @@ static unsigned long s_detachMs = 0;
 static unsigned long s_helloMs = 0;
 static uint32_t s_cfgGen = 0xFFFFFFFF;
 static uint8_t s_authState = XB_AUTH_NO_BRIDGE;
+static uint16_t s_consolePackets = 0;
+static unsigned long s_powerOffMs = 0; // the console switched us off
 
 // ---- USB class driver ---------------------------------------------------------------------------
 
@@ -283,6 +299,11 @@ static void xbDrain(void)
 {
 	if (!tud_mounted() || !g_xb.open)
 		return;
+	// The USB peripheral is in low-power mode then: a transfer started now never
+	// finishes its DMA, which blocks the USB task, and with it loop(), for
+	// seconds after the console resumes the port.
+	if (USBDevice.suspended())
+		return;
 	const uint8_t rhport = g_xb.rhport;
 	if (g_xb.outRearm && !usbd_edpt_busy(rhport, g_xb.epOut) &&
 	    usbd_edpt_claim(rhport, g_xb.epOut)) {
@@ -297,10 +318,27 @@ static void xbDrain(void)
 	if (g_xb.resetPending) {
 		g_xb.resetPending = false;
 		s_gip.reset(now);
+		s_padRestart.console_opened();
+		s_session.opened(now);
+		xsLog(XL_OPEN);
 	}
 	while (g_xb.tail != g_xb.head) {
 		const OutPacket &o = g_xb.ring[g_xb.tail];
 		s_gip.on_console_packet(o.data, o.len);
+		s_consolePackets++;
+		s_session.console_packet(now);
+		if (o.data[0] == GIP_DEVICE_DESCRIPTOR ||
+		    xbone_is_auth_packet(o.data, o.len))
+			s_session.answered();
+		if (o.data[0] == GIP_POWER_MODE_DEVICE_CONFIG && o.len > 4)
+			xsLog(XL_POWER, o.data[4]);
+		else if (o.data[0] == GIP_ACK_RESPONSE && o.len > 5 &&
+			 o.data[5] == GIP_VIRTUAL_KEYCODE)
+			xsLog(XL_GUIDE_ACK);
+		else if (o.data[0] != GIP_ACK_RESPONSE &&
+			 o.data[0] != GIP_CMD_RUMBLE &&
+			 !xbone_is_auth_packet(o.data, o.len))
+			xsLog(XL_COMMAND, o.data[0]);
 		g_xb.tail = (g_xb.tail + 1) % kOutRing;
 	}
 	s_gip.tick(now);
@@ -313,9 +351,13 @@ static void xbDrain(void)
 		return;
 	}
 	memcpy(g_xb.inBuf, p->data, p->len);
-	if (usbd_edpt_xfer(rhport, g_xb.epIn, g_xb.inBuf, p->len))
+	if (usbd_edpt_xfer(rhport, g_xb.epIn, g_xb.inBuf, p->len)) {
+		if (p->data[0] == GIP_VIRTUAL_KEYCODE)
+			xsLog(XL_GUIDE, p->data[4]);
+		else if (p->data[0] == GIP_ANNOUNCE)
+			xsLog(XL_HELLO, p->data[2]);
 		s_gip.sent(now);
-	else
+	} else
 		usbd_edpt_release(rhport, g_xb.epIn);
 }
 
@@ -336,6 +378,10 @@ static void onBridgePacket(const sp::Packet &p)
 	case sp::MessageType::HostStatus: {
 		const uint8_t lost = s_hostFlags & ~p.host.flags;
 		s_hostFlags = p.host.flags;
+		// Not for the status made up when the bridge falls silent: that says
+		// nothing about the controller's session.
+		if (spLinkBridgeAlive())
+			s_padRestart.status(s_hostFlags & sp::PadReady);
 		if (lost & sp::PadMounted) {
 			s_pad = sp::XboxState{};
 			s_padGuide = false;
@@ -379,6 +425,9 @@ static uint32_t steamButtons(uint32_t tb)
 		{ TB_L2, sp::LTClick },
 		{ TB_R2, sp::RTClick },
 		{ TB_STEAM, sp::Guide },
+		{ TB_QAM, sp::QAM },
+		{ TB_LGRIPT, sp::LGripTouch },
+		{ TB_RGRIPT, sp::RGripTouch },
 	};
 	uint32_t out = 0;
 	for (const Pair &p : kMap)
@@ -411,6 +460,12 @@ static sp::Input fromPuck(const PuckInput &in)
 	return out;
 }
 
+bool xboneAimHeld(const PuckInput &in)
+{
+	return sp::aim_held(xsConfig().mapper(), steamButtons(in.buttons),
+			    (uint16_t)(in.lt * 257u));
+}
+
 static bool slotAlive(int s, unsigned long now)
 {
 	return s >= 0 && s < NSLOT && g_slot[s].used &&
@@ -435,6 +490,7 @@ void XboneController::usbIdentity()
 
 void XboneController::begin()
 {
+	xsLogBegin();
 	xbClear();
 	usbIdentity();
 	g_xboneItf.begin();
@@ -485,8 +541,106 @@ void XboneController::onReport45(int slot, const uint8_t *rep, bool fresh,
 	// first live controller drives the mapper
 	if (!slotAlive(s_slot, now))
 		s_slot = slot;
-	if (slot == s_slot)
+	if (slot == s_slot) {
 		s_mapper.push(fromPuck(g_in[slot]), micros());
+	}
+}
+
+// Switching the controller on starts a sleeping console, and so does holding
+// Steam on one that is still on.
+static void wakeTask(unsigned long now)
+{
+	static bool mustRelease, fired;
+	static unsigned long heldSinceMs, linkedMs, wakeMs;
+	static uint8_t wakeTries;
+	bool held = false, linked = false;
+	for (int s = 0; s < NSLOT; s++) {
+		linked |= slotAlive(s, now);
+		held |= slotAlive(s, now) && (g_in[s].buttons & TB_STEAM);
+	}
+	// Without the power-off at standby a link coming up may just be a
+	// controller back in range.
+	const bool switchedOn = g_suspendOff && linked &&
+				now - linkedMs >= kWakeUnlinkedMs &&
+				now - s_powerOffMs >= kWakeOffMs;
+	if (linked)
+		linkedMs = now;
+
+	if (!USBDevice.suspended()) {
+		// A press that began on the running console, to open its power
+		// menu, must not start it again.
+		mustRelease = held;
+		fired = false;
+		wakeTries = 0;
+		heldSinceMs = now;
+		return;
+	}
+	if (switchedOn) {
+		fired = true;
+		wakeTries = kWakeTries;
+		wakeMs = now;
+		xsLog(XL_WAKE, USBDevice.remoteWakeup() | 2);
+	} else if (wakeTries && now - wakeMs >= kWakeRetryMs) {
+		wakeTries--;
+		wakeMs = now;
+		xsLog(XL_WAKE, USBDevice.remoteWakeup() | 4);
+	}
+	if (!held) {
+		mustRelease = false;
+		fired = false;
+		heldSinceMs = now;
+		return;
+	}
+	if (!mustRelease && !fired && now - heldSinceMs >= kWakeHoldMs) {
+		fired = true;
+		wakeTries = kWakeTries;
+		wakeMs = now;
+		xsLog(XL_WAKE, USBDevice.remoteWakeup());
+	}
+}
+
+XboneUsbStatus xboneUsbStatus()
+{
+	XboneUsbStatus s = {};
+	s.flags = (tud_mounted() ? 1u : 0u) |
+		  (USBDevice.suspended() ? 2u : 0u) | (g_xb.open ? 4u : 0u) |
+		  (uint8_t)(s_reconnects << 3);
+	s.consolePackets = s_consolePackets;
+	return s;
+}
+
+// Logs the states that have no single place where they change.
+static void logTask(unsigned long now)
+{
+	static uint32_t last;
+	static bool booted;
+	if (!booted) {
+		booted = true;
+		xsLog(XL_BOOT, faultDiagReason());
+	}
+	bool linked = false, steam = false;
+	for (int s = 0; s < NSLOT; s++) {
+		linked |= slotAlive(s, now);
+		steam |= slotAlive(s, now) && (g_in[s].buttons & TB_STEAM);
+	}
+	const struct {
+		XsLogEvent event;
+		bool on;
+	} states[] = {
+		{ XL_MOUNT, tud_mounted() },
+		{ XL_SUSPEND, USBDevice.suspended() },
+		{ XL_LINK, linked },
+		{ XL_STEAM, steam },
+		{ XL_PAD_READY, (s_hostFlags & sp::PadReady) != 0 },
+		{ XL_AUTH_DONE, s_gip.auth_completed() },
+	};
+	uint32_t bits = 0;
+	for (uint8_t i = 0; i < sizeof states / sizeof states[0]; i++) {
+		bits |= (uint32_t)states[i].on << i;
+		if (((bits ^ last) >> i) & 1u)
+			xsLog(states[i].event, states[i].on);
+	}
+	last = bits;
 }
 
 void XboneController::task()
@@ -498,6 +652,20 @@ void XboneController::task()
 		s_cfgGen = xsConfigGeneration();
 		s_mapper.set_config(xsConfig().mapper());
 		s_gip.set_forward_rumble(xsConfig().rumble_to_pad());
+		const uint8_t led = g_ledBright;
+		applyActiveType();
+
+		// The connect sequence only sends the brightness once; show a change right away.
+		if (g_ledBright && g_ledBright != led) {
+			const uint8_t pl[3] = { SETTING_LED_USER_BRIGHTNESS,
+						g_ledBright, 0x00 };
+			for (int s = 0; s < NSLOT; s++)
+				if (slotAlive(s, now))
+					relayEnqueue(
+						IBEX_CMD_SET_SETTINGS_VALUES,
+						pl, sizeof pl, false,
+						(uint8_t)s);
+		}
 	}
 
 	// USB reconnect asked for by GipDevice (console tried auth before the controller was ready)
@@ -505,10 +673,33 @@ void XboneController::task()
 		s_detached = false;
 		USBDevice.attach();
 	}
+	if (s_gip.auth_completed())
+		s_session.auth_completed();
+	const uint8_t lost = s_session.tick(now, USBDevice.suspended());
+	if (lost) {
+		s_reconnects |= lost;
+		// Whatever the controller did, start it over. Without an answer it was
+		// never asked for anything.
+		if (lost != sp::SessionGuard::Unanswered)
+			s_padRestart.auth_relayed();
+		s_gip.request_reconnect();
+	}
 	if (s_gip.take_reconnect_request() && !s_detached) {
+		xsLog(XL_RECONNECT, lost);
 		USBDevice.detach();
 		s_detached = true;
 		s_detachMs = now;
+	}
+
+	logTask(now);
+	wakeTask(now);
+	// The console says so when it keeps the USB port running in standby; when
+	// it suspends the port, hapticTask() switches the controllers off.
+	if (s_gip.take_power_off()) {
+		s_session.power_off(now);
+		s_powerOffMs = now;
+		if (g_suspendOff)
+			hapticSendShutdown();
 	}
 
 	// bridge
@@ -521,6 +712,20 @@ void XboneController::task()
 		gone.type = sp::MessageType::HostStatus;
 		// releases everything the bridge's devices held
 		onBridgePacket(gone);
+	}
+	const sp::PadRestart::Step step = s_padRestart.take(now);
+	if (step != sp::PadRestart::Step::None) {
+		spLinkSendCommand(sp::BridgeCommand::ResetPad);
+		xsLog(XL_PAD_RESET, (uint8_t)step);
+	}
+	if (step == sp::PadRestart::Step::Reset) {
+		sp::Packet p;
+		p.type = sp::MessageType::GipToPad;
+		p.gip.len = sizeof sp::kPadReset;
+		memcpy(p.gip.data, sp::kPadReset, sizeof sp::kPadReset);
+		spLinkSend(p);
+		// The bridge reports it ready again once it has restarted.
+		s_hostFlags &= ~sp::PadReady;
 	}
 	const bool padReady = spLinkBridgeAlive() &&
 			      (s_hostFlags & sp::PadReady);
@@ -539,6 +744,12 @@ void XboneController::task()
 		// UART queue full: the rest goes next loop
 		if (!spLinkSend(p))
 			break;
+		if (xbone_is_auth_packet(p.gip.data, p.gip.len)) {
+			if (s_padRestart.auth_relayed())
+				xsLog(XL_AUTH_START);
+			if (!s_gip.auth_completed())
+				s_session.auth_relayed();
+		}
 		toPad.pop();
 	}
 

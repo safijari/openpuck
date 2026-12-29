@@ -9,17 +9,38 @@ class FakePuck {
 	writes: number[][] = [];
 	connects = 0;
 	inRange = true;
+	scanning = false;
+	/** Whether a scan was still running at any connect(). */
+	scannedIntoConnect = false;
 	connected = false;
 	/** Reply to each complete command; return the frame bytes to send back. */
 	onCommand: (cmd: number[]) => number[] | null = () => null;
 
 	private notifyListeners = new Set<(ev: Event) => void>();
 	private goneListeners = new Set<(ev: Event) => void>();
+	private advListeners = new Set<(ev: Event) => void>();
 	private pending: number[] = [];
+	/** Chromium keeps believing in a subscription whose link has dropped. */
+	private subscribed = false;
+	private delivering = false;
+
+	private listeners(type: string) {
+		return type === 'gattserverdisconnected' ? this.goneListeners : this.advListeners;
+	}
+	advertise() {
+		for (const l of [...this.advListeners]) l({} as Event);
+	}
 
 	tx = {
 		value: null as DataView | null,
-		startNotifications: async () => this.tx,
+		startNotifications: async () => {
+			if (!this.subscribed) this.subscribed = this.delivering = true;
+			return this.tx;
+		},
+		stopNotifications: async () => {
+			this.subscribed = this.delivering = false;
+			return this.tx;
+		},
 		addEventListener: (_t: string, l: (ev: Event) => void) => void this.notifyListeners.add(l),
 		removeEventListener: (_t: string, l: (ev: Event) => void) => void this.notifyListeners.delete(l),
 	};
@@ -40,6 +61,7 @@ class FakePuck {
 		id: 'x',
 		gatt: {
 			connect: async () => {
+				this.scannedIntoConnect ||= this.scanning;
 				if (!this.inRange) throw new Error('Connection attempt failed');
 				this.connects++;
 				this.connected = true;
@@ -50,11 +72,16 @@ class FakePuck {
 				getCharacteristic: async (uuid: string) => (uuid.startsWith('b6f40002') ? this.tx : this.rx),
 			}),
 		},
-		addEventListener: (_t: string, l: (ev: Event) => void) => void this.goneListeners.add(l),
-		removeEventListener: (_t: string, l: (ev: Event) => void) => void this.goneListeners.delete(l),
+		watchAdvertisements: async (o?: { signal?: AbortSignal }) => {
+			this.scanning = true;
+			o?.signal?.addEventListener('abort', () => (this.scanning = false));
+		},
+		addEventListener: (t: string, l: (ev: Event) => void) => void this.listeners(t).add(l),
+		removeEventListener: (t: string, l: (ev: Event) => void) => void this.listeners(t).delete(l),
 	};
 
 	notify(bytes: number[]) {
+		if (!this.delivering) return;
 		for (let i = 0; i < bytes.length; i += this.mtu) {
 			const part = Uint8Array.from(bytes.slice(i, i + this.mtu));
 			queueMicrotask(() => {
@@ -66,7 +93,7 @@ class FakePuck {
 
 	drop() {
 		if (!this.connected) return;
-		this.connected = false;
+		this.connected = this.delivering = false;
 		for (const l of [...this.goneListeners]) l({} as Event);
 	}
 }
@@ -79,13 +106,18 @@ describe('BleTransport', () => {
 	let opened: string[];
 	let gone: number;
 	let errors: string[];
+	/** What the browser's getDevices() returns. */
+	let listed: FakePuck['device'][];
 
 	beforeEach(async () => {
 		puck = new FakePuck();
+		listed = [puck.device];
 		opened = [];
 		gone = 0;
 		errors = [];
-		vi.stubGlobal('navigator', { bluetooth: { requestDevice: async () => puck.device } });
+		vi.stubGlobal('navigator', {
+			bluetooth: { requestDevice: async () => puck.device, getDevices: async () => listed },
+		});
 		vi.resetModules();
 		const { BleTransport } = await import('../transport');
 		t = new BleTransport(
@@ -200,6 +232,99 @@ describe('BleTransport', () => {
 		await vi.advanceTimersByTimeAsync(1600);
 		expect(t.connected).toBe(true);
 		expect(opened).toEqual(['OpenPuck 1A2B', 'OpenPuck 1A2B']);
+	});
+
+	it('resumes a remembered puck with no picker, however long it takes', async () => {
+		vi.useFakeTimers();
+		puck.inRange = false;
+		await t.resume('x', () => {});
+		await vi.advanceTimersByTimeAsync(300_000);
+		expect(t.connected).toBe(false);
+		expect(errors).toEqual([]);
+
+		puck.inRange = true;
+		await vi.advanceTimersByTimeAsync(1600);
+		expect(t.connected).toBe(true);
+	});
+
+	it('keeps looking past the reconnect deadline after resume()', async () => {
+		vi.useFakeTimers();
+		await t.resume('x', () => {});
+		await vi.advanceTimersByTimeAsync(10);
+		expect(t.connected).toBe(true);
+		puck.inRange = false;
+		puck.drop();
+		await vi.advanceTimersByTimeAsync(300_000);
+		puck.inRange = true;
+		await vi.advanceTimersByTimeAsync(1600);
+		expect(t.connected).toBe(true);
+	});
+
+	it('connects as soon as the puck is heard', async () => {
+		vi.useFakeTimers();
+		puck.inRange = false;
+		await t.resume('x', () => {});
+		await vi.advanceTimersByTimeAsync(100);
+		puck.inRange = true;
+		puck.advertise();
+		await vi.advanceTimersByTimeAsync(10);
+		expect(t.connected).toBe(true);
+	});
+
+	it('never scans while connecting, nor once connected', async () => {
+		vi.useFakeTimers();
+		puck.inRange = false;
+		await t.resume('x', () => {});
+		await vi.advanceTimersByTimeAsync(5000);
+		puck.inRange = true;
+		await vi.advanceTimersByTimeAsync(1600);
+		expect(t.connected).toBe(true);
+		expect(puck.scannedIntoConnect).toBe(false);
+		expect(puck.scanning).toBe(false);
+	});
+
+	it('waits for a puck the browser does not list yet', async () => {
+		vi.useFakeTimers();
+		listed = [];
+		const seen: boolean[] = [];
+		void t.resume('x', (l) => void seen.push(l));
+		await vi.advanceTimersByTimeAsync(3100);
+		expect(seen).toEqual([false, false]);
+		listed = [puck.device];
+		await vi.advanceTimersByTimeAsync(3100);
+		expect(seen.at(-1)).toBe(true);
+		expect(t.connected).toBe(true);
+	});
+
+	it('needs no listing for a puck picked on this page', async () => {
+		listed = [];
+		await t.connect();
+		t.close();
+		await t.resume('x', () => {});
+		await vi.waitFor(() => expect(t.connected).toBe(true));
+	});
+
+	it('stops looking on close()', async () => {
+		vi.useFakeTimers();
+		puck.inRange = false;
+		await t.resume('x', () => {});
+		t.close();
+		puck.inRange = true;
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(puck.connects).toBe(0);
+	});
+
+	it('still gets replies after the link dropped and came back', async () => {
+		vi.useFakeTimers();
+		puck.onCommand = () => blobFrame();
+		await t.connect();
+		puck.drop();
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(t.connected).toBe(true);
+		const blob = t.readBlob();
+		await t.send([0x01]);
+		await vi.advanceTimersByTimeAsync(4000);
+		expect(await blob).toHaveLength(200);
 	});
 
 	it('stays down after close()', async () => {

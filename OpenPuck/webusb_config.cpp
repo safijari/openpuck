@@ -19,7 +19,9 @@
 #include "xinput_auth.h"
 #if SERIOUSPUCK
 #include "seriouspuck_link.h"
+#include "mode_xbone.h"
 #include "xs_config.h"
+#include "xs_log.h"
 #endif
 #include <Arduino.h>
 #include <string.h>
@@ -124,7 +126,7 @@ static bool boardCommand(uint8_t op)
 //                 state (Jc2WakeState: 0 idle, 1 advertising, 2 unlocking, 3 registering, 4 teardown);
 //                 p[199] wake enable (g_swWakeEn)]
 //                [v25: p[200] BLE config console flags (BLECON_ST_*); p[201] its connection interval, ms]
-//                [XS build: p[202] SeriousPuck XS capability marker (0x58): opcodes 0x26..0x28, 0xAE]
+//                [XS build: p[202] SeriousPuck XS capability marker (0x58): opcodes 0x26..0x29, 0xAE, 0xAF]
 #if SERIOUSPUCK
 #define WB_PAYLEN 201
 #else
@@ -668,23 +670,23 @@ static bool webusbSendRfStatus()
 //   [pinProbe] (SP_PROBE_*)[bridge link revision][nRF link revision][app base >> 12]
 //   [gx gy gz s16][imu timestamp u32][gyro gate flags], the raw gyro of the active
 //   controller so the panel's gyro tester can replay mode 15's mapper.
+//   [usb flags][auth state][console packets u16] (XboneUsbStatus, XB_AUTH_*)
 //   The app base tells the panel which UF2 images this board can take (0x27000 on an S140 7.x
 //   bootloader). 0x28 with command 0x80 re-runs the probe on the nRF instead of
 //   reaching the bridge.
 // The bridge state is only as fresh as its last HostStatus; the panel sends 0x28 Hello first.
 static volatile bool g_xsRequest = false;
 
-static bool webusbSendXs()
+#define WB_XS_LEN (2 + 2 + seriouspuck::XsFieldCount + 10 + 25 + 11 + 4)
+
+static void webusbBuildXs(uint8_t *f)
 {
-	if (!usb_web.connected())
-		return true;
-	static uint8_t f[2 + 2 + seriouspuck::XsFieldCount + 10 + 25 + 11];
 	const seriouspuck::HostStatus &hs = spLinkHostStatus();
 	const uint32_t bad = spLinkBadFrames();
 	const SpLinkStats st = spLinkStats();
 	uint8_t *q = f;
 	*q++ = 0xAE;
-	*q++ = (uint8_t)(sizeof f - 2u);
+	*q++ = (uint8_t)(WB_XS_LEN - 2u);
 	*q++ = seriouspuck::kXsSettingsVersion;
 	*q++ = seriouspuck::XsFieldCount;
 	memcpy(q, xsConfig().v, seriouspuck::XsFieldCount);
@@ -721,9 +723,27 @@ static bool webusbSendXs()
 	for (uint8_t shift = 0; shift < 32u; shift += 8u)
 		*q++ = (uint8_t)(in.imuTimestampUs >> shift);
 
-	// Bit 0: right pad touched, bit 1: LT past the mapper's aim threshold (0x4000 of 0xFFFF).
+	// Bit 0: right pad touched, bit 1: LT held (pulled or pressed by a remapped button),
+	// bit 2: left grip, bit 3: right grip.
 	*q++ = ((in.buttons & (TB_RPADT | TB_RPADC)) ? 1u : 0u) |
-	       (((in.buttons & TB_L2) || in.lt * 257u > 0x4000u) ? 2u : 0u);
+	       (xboneAimHeld(in) ? 2u : 0u) |
+	       ((in.buttons & TB_LGRIPT) ? 4u : 0u) |
+	       ((in.buttons & TB_RGRIPT) ? 8u : 0u);
+
+	const XboneUsbStatus us = xboneUsbStatus();
+	*q++ = us.flags;
+	*q++ = xboneAuthState();
+	*q++ = (uint8_t)us.consolePackets;
+	*q++ = (uint8_t)(us.consolePackets >> 8);
+}
+
+static bool webusbSendXs()
+{
+	static uint8_t f[WB_XS_LEN];
+
+	if (!usb_web.connected())
+		return true;
+	webusbBuildXs(f);
 	if (tud_vendor_write_available() < sizeof f)
 		return false;
 	usb_web.write(f, sizeof f);
@@ -955,7 +975,12 @@ static void webusbDrainCapture()
 #define PANEL_REQ_BLOB 0x01u
 #define PANEL_REQ_BOND 0x02u
 #define PANEL_REQ_RFSTAT 0x04u
+#define PANEL_REQ_XS 0x08u
+#define PANEL_REQ_XSLOG 0x10u
 static uint8_t s_bleReq;
+#if SERIOUSPUCK
+static uint16_t s_xsLogSince;
+#endif
 
 // Schedule a deferred reply frame on the carrier that asked for it.
 static void panelRequest(uint8_t what)
@@ -970,6 +995,10 @@ static void panelRequest(uint8_t what)
 		g_bondExportRequest = true;
 	if (what & PANEL_REQ_RFSTAT)
 		g_rfStatusRequest = true;
+#if SERIOUSPUCK
+	if (what & PANEL_REQ_XS)
+		g_xsRequest = true;
+#endif
 }
 
 // Commands refused over BLE: each ends with the puck needing a cable (erased
@@ -981,8 +1010,9 @@ static bool panelBleRefuses(uint8_t op)
 	return op == 0x0A || op == 0x0B || op == 0x0C ||
 	       (op >= 0x20 && op <= 0x25)
 #if SERIOUSPUCK
-	       // the XS reply (0xAE) is written to USB only
-	       || (op >= 0x26 && op <= 0x28)
+	       // the BLE link is unauthenticated, and a bridge command can drop
+	       // the RP2040 into its bootloader or cut off the auth pad
+	       || op == 0x28
 #endif
 		;
 }
@@ -1019,6 +1049,21 @@ static void panelBleDrain()
 		if (bleConsoleWrite(f, sizeof f))
 			s_bleReq &= (uint8_t)~PANEL_REQ_RFSTAT;
 	}
+#if SERIOUSPUCK
+	if (s_bleReq & PANEL_REQ_XSLOG) {
+		static uint8_t f[XL_FRAME_MAX];
+
+		if (bleConsoleWrite(f, xsLogFrame(s_xsLogSince, f)))
+			s_bleReq &= (uint8_t)~PANEL_REQ_XSLOG;
+	}
+	if (s_bleReq & PANEL_REQ_XS) {
+		static uint8_t f[WB_XS_LEN];
+
+		webusbBuildXs(f);
+		if (bleConsoleWrite(f, sizeof f))
+			s_bleReq &= (uint8_t)~PANEL_REQ_XS;
+	}
+#endif
 }
 
 // 160 B holds the largest command: a firmware-update data chunk 0x21 = [op][off u32][len][<=128 data]
@@ -1053,7 +1098,7 @@ static void panelPump(PanelRx &rx, int (*next)())
 			// 0x16 = test rumble (v21); extend this range whenever a new opcode is added, or the
 			// parser drops it as garbage and the handler below never runs.
 #if SERIOUSPUCK
-			const uint8_t opMax = 0x28;
+			const uint8_t opMax = 0x29;
 #else
 			const uint8_t opMax = 0x25;
 #endif
@@ -1091,7 +1136,7 @@ static void panelPump(PanelRx &rx, int (*next)())
 								       0)) :
 					       1;
 #if SERIOUSPUCK
-			if (op == 0x26)
+			if (op == 0x26 || op == 0x29)
 				need = 3;
 			else if (op == 0x28)
 				need = 2;
@@ -1359,7 +1404,12 @@ static void panelPump(PanelRx &rx, int (*next)())
 					spLinkSendCommand(
 						(seriouspuck::BridgeCommand)
 							buf[1]);
-				g_xsRequest = true;
+				panelRequest(PANEL_REQ_XS);
+				// 0x29 [since u16]: event log, only over BLE
+			} else if (op == 0x29) {
+				s_xsLogSince =
+					(uint16_t)(buf[1] | (buf[2] << 8));
+				panelRequest(PANEL_REQ_XSLOG);
 #endif
 
 			} else if (op == 0x02) {

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """SeriousPuck UART helper for a USB-UART adapter (CH340, CP2102, FTDI...) at 3.3 V.
 
-  sniff  PORT  print the frames on one wire: adapter RX on nRF D3 (nRF -> RP2040) or on RP2040 D2
+  sniff  PORT  print the frames on one wire: adapter RX on nRF D7 (nRF -> RP2040) or on RP2040 D6
                (RP2040 -> nRF), GND to GND
-  bridge PORT  talk to the RP2040 bridge alone (no nRF on top): adapter TX -> RP2040 D3, adapter
-               RX <- RP2040 D2, GND. Asks for its status every second and prints everything it
+  bridge PORT  talk to the RP2040 bridge alone (no nRF on top): adapter TX -> RP2040 D7, adapter
+               RX <- RP2040 D6, GND. Asks for its status every second and prints everything it
                sends (HostStatus, Xbox pad packets)
 
 Protocol: SeriousPuck/README.md (COBS frames, CRC-16/CCITT-FALSE, 1 Mbaud 8N1). Needs pyserial.

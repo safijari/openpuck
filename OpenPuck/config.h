@@ -71,6 +71,14 @@
 #define MODE_MAX 14
 #endif
 
+// Whether the RF link may wake the host when the controller is switched on or
+// Steam is pressed briefly. mode_xbone.cpp has its own rules for a console.
+#if SERIOUSPUCK
+#define WAKE_ON_PRESS(mode) ((mode) != MODE_XBONE)
+#else
+#define WAKE_ON_PRESS(mode) true
+#endif
+
 // The two "game" personalities drop the wake-mouse + WebUSB interfaces so the device is a genuine single-HID PS
 // controller (some PC games -- e.g. Fortnite/UE GameInput -- refuse PS classification when extra interfaces are
 // present). Cost: no config panel / host-wake while in these modes; chord back to Steam (back4 + A) for the panel.

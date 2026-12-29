@@ -22,6 +22,17 @@ constexpr float kStillBiasDps = 6.0f;
 constexpr float kStillTimeUs = 500000.0f;
 constexpr float kBiasFollow = 0.02f; // per nominal frame
 
+// The pads span 65536 counts over about 32 mm.
+constexpr float kPadCountsPerMm = 2048.0f;
+// Capacitive noise of a resting finger stays inside this radius.
+constexpr float kPadNoise = 260.0f;
+// The contact spot grows while the finger lands, which moves its centre. A
+// finger that lands already swiping exceeds the break distance.
+constexpr float kPadSettleUs = 25000.0f;
+constexpr float kPadSettleBreak = 2800.0f;
+constexpr float kPadMouseSmoothing = 0.35f; // per nominal frame
+constexpr float kPadMouseMinMmS = 2.0f;
+
 int16_t clamp_axis(float x)
 {
 	return static_cast<int16_t>(std::clamp(x, -kAxisMax, kAxisMax));
@@ -30,6 +41,71 @@ int16_t clamp_axis(float x)
 int16_t pad_axis(int16_t axis, float sensitivity)
 {
 	return clamp_axis(static_cast<float>(axis) * sensitivity);
+}
+
+// Distance from the centre (of 32767) at which a touch starts to press the D-pad.
+constexpr float kPadDpadRadius = 9000.0f;
+// tan(22.5 deg): splits the circle into eight equal sectors, so diagonals press two directions.
+constexpr float kPadDpadSector = 0.4142f;
+
+uint32_t pad_dpad(int16_t x, int16_t y, bool diagonals)
+{
+	const float fx = x, fy = y;
+	if (fx * fx + fy * fy < kPadDpadRadius * kPadDpadRadius)
+		return 0;
+	// 1 leaves only the larger axis pressed
+	const float sector = diagonals ? kPadDpadSector : 1.0f;
+	uint32_t out = 0;
+	if (std::fabs(fx) > sector * std::fabs(fy))
+		out |= fx > 0 ? XboxDpadRight : XboxDpadLeft;
+	if (std::fabs(fy) >= sector * std::fabs(fx))
+		out |= fy > 0 ? XboxDpadUp : XboxDpadDown;
+	return out;
+}
+
+void apply_pad(PadUse use, int16_t x, int16_t y, float sensitivity,
+	       XboxState &out)
+{
+	switch (use) {
+	case PadUse::LeftStick:
+		out.lx = pad_axis(x, sensitivity);
+		out.ly = pad_axis(y, sensitivity);
+		break;
+	case PadUse::RightStick:
+		out.rx = pad_axis(x, sensitivity);
+		out.ry = pad_axis(y, sensitivity);
+		break;
+	case PadUse::Dpad4:
+	case PadUse::Dpad8:
+		out.buttons |= pad_dpad(x, y, use == PadUse::Dpad8);
+		break;
+	case PadUse::MouseStick: // needs history: see Mapper::map()
+	case PadUse::Off:
+		break;
+	}
+}
+
+// Adds a velocity to the right stick: `full` deflects it completely, and any
+// movement at all starts beyond the game's dead zone.
+void add_velocity(float x, float y, float full, float curve, float dead,
+		  XboxState &out)
+{
+	const float speed = std::sqrt(x * x + y * y);
+	if (speed <= 0.0f)
+		return;
+	const float curved =
+		std::pow(std::min(1.0f, speed / std::max(full, 1.0f)), curve);
+	dead = std::clamp(dead, 0.0f, 0.9f);
+	const float shaped = (dead + (1.0f - dead) * curved) * kAxisMax;
+	out.rx = clamp_axis(out.rx + x / speed * shaped);
+	out.ry = clamp_axis(out.ry + y / speed * shaped);
+}
+
+uint32_t swap_faces(uint32_t b)
+{
+	const uint32_t faces = XboxA | XboxB | XboxX | XboxY;
+	return (b & ~faces) | ((b & (XboxA | XboxX)) << 1) |
+	       ((b & (XboxB | XboxY)) >> 1);
 }
 
 struct ButtonPair {
@@ -67,6 +143,20 @@ uint32_t translate_buttons(uint32_t steam)
 	return out;
 }
 
+uint32_t remapped_buttons(const MapperConfig &c, uint32_t steam)
+{
+	return ((steam & L4) ? c.paddle_l4 : 0) |
+	       ((steam & L5) ? c.paddle_l5 : 0) |
+	       ((steam & R4) ? c.paddle_r4 : 0) |
+	       ((steam & R5) ? c.paddle_r5 : 0) | ((steam & QAM) ? c.qam : 0);
+}
+
+bool aim_held(const MapperConfig &c, uint32_t steam, uint16_t lt)
+{
+	return (steam & LTClick) || lt > c.aim_trigger_threshold ||
+	       (remapped_buttons(c, steam) & XboxLT);
+}
+
 XboxState combine(const XboxState &a, const XboxState &b)
 {
 	XboxState out;
@@ -88,8 +178,15 @@ bool Mapper::gyro_active(const Input &in) const
 	case GyroMode::RightPadTouch:
 		return (in.buttons & (RPadTouch | RPadClick)) != 0;
 	case GyroMode::AimTrigger:
-		return (in.buttons & LTClick) ||
-		       in.lt > config_.aim_trigger_threshold;
+		return aim_held(config_, in.buttons, in.lt);
+	case GyroMode::AnyGrip:
+		return (in.buttons & (LGripTouch | RGripTouch)) != 0;
+	case GyroMode::LeftGrip:
+		return (in.buttons & LGripTouch) != 0;
+	case GyroMode::RightGrip:
+		return (in.buttons & RGripTouch) != 0;
+	case GyroMode::BothGrips:
+		return (in.buttons & LGripTouch) && (in.buttons & RGripTouch);
 	case GyroMode::Off:
 	default:
 		return false;
@@ -149,6 +246,47 @@ void Mapper::update_gyro(const Input &in, float dt_us)
 	vel_y_ += (y - vel_y_) * alpha;
 }
 
+void Mapper::update_pad_mouse(const Input &in, float dt_us, bool resumed)
+{
+	const float x = in.rpad_x, y = in.rpad_y;
+	const bool touch = config_.right_pad == PadUse::MouseStick &&
+			   (in.buttons & RPadTouch);
+	if (!touch || !pad_touching_ || resumed) {
+		// Stopping dead on release also drops the jump of a lifting finger.
+		pad_touching_ = touch;
+		pad_touch_us_ = 0;
+		pad_anchor_x_ = x;
+		pad_anchor_y_ = y;
+		pad_vel_x_ = pad_vel_y_ = 0;
+		return;
+	}
+
+	const float dx = x - pad_anchor_x_, dy = y - pad_anchor_y_;
+	const float moved = std::sqrt(dx * dx + dy * dy);
+	pad_touch_us_ += dt_us;
+	if (pad_touch_us_ < kPadSettleUs) {
+		if (moved < kPadSettleBreak)
+			return;
+		pad_touch_us_ = kPadSettleUs;
+	}
+
+	// The anchor trails the finger by the noise radius, so noise moves
+	// nothing while slow movement is delayed but not lost.
+	float vx = 0, vy = 0;
+	if (moved > kPadNoise) {
+		const float step = (moved - kPadNoise) / moved;
+		pad_anchor_x_ += dx * step;
+		pad_anchor_y_ += dy * step;
+		const float mm_s = step / kPadCountsPerMm * 1e6f / dt_us;
+		vx = dx * mm_s;
+		vy = dy * mm_s;
+	}
+	const float alpha = 1.0f - std::pow(1.0f - kPadMouseSmoothing,
+					    dt_us / kNominalFrameUs);
+	pad_vel_x_ += (vx - pad_vel_x_) * alpha;
+	pad_vel_y_ += (vy - pad_vel_y_) * alpha;
+}
+
 void Mapper::push(const Input &input, uint32_t received_us)
 {
 	float dt_us = kNominalFrameUs;
@@ -162,10 +300,12 @@ void Mapper::push(const Input &input, uint32_t received_us)
 			dt_us = static_cast<float>(dt);
 		}
 	}
+	const bool resumed = !connected(received_us);
 	input_ = input;
 	received_us_ = received_us;
 	have_input_ = true;
 	update_gyro(input, dt_us);
+	update_pad_mouse(input, dt_us, resumed);
 }
 
 bool Mapper::connected(uint32_t now_us) const
@@ -182,50 +322,36 @@ XboxState Mapper::map(uint32_t now_us) const
 	const Input &in = input_;
 
 	out.buttons = translate_buttons(in.buttons);
-	if (in.buttons & L4)
-		out.buttons |= config_.paddle_l4;
-	if (in.buttons & L5)
-		out.buttons |= config_.paddle_l5;
-	if (in.buttons & R4)
-		out.buttons |= config_.paddle_r4;
-	if (in.buttons & R5)
-		out.buttons |= config_.paddle_r5;
+	if (config_.swap_ab_xy)
+		out.buttons = swap_faces(out.buttons);
+	const uint32_t mapped = remapped_buttons(config_, in.buttons);
+	out.buttons |= mapped & ~(XboxLT | XboxRT);
 
 	out.lx = in.lx;
 	out.ly = in.ly;
 	out.rx = in.rx;
 	out.ry = in.ry;
-	out.lt = (in.buttons & LTClick) ? 0xffff : in.lt;
-	out.rt = (in.buttons & RTClick) ? 0xffff : in.rt;
+	out.lt = ((in.buttons & LTClick) || (mapped & XboxLT)) ? 0xffff : in.lt;
+	out.rt = ((in.buttons & RTClick) || (mapped & XboxRT)) ? 0xffff : in.rt;
 
 	// Touch coordinates are signed 16-bit, centre 0.
-	if (config_.left_pad_stick && (in.buttons & LPadTouch)) {
-		out.lx = pad_axis(in.lpad_x, config_.left_pad_sensitivity);
-		out.ly = pad_axis(in.lpad_y, config_.left_pad_sensitivity);
-	}
+	if (in.buttons & LPadTouch)
+		apply_pad(config_.left_pad, in.lpad_x, in.lpad_y,
+			  config_.left_pad_sensitivity, out);
 	const bool right_pad_is_gyro_switch = config_.gyro_mode ==
 					      GyroMode::RightPadTouch;
-	if (config_.right_pad_stick && !right_pad_is_gyro_switch &&
-	    (in.buttons & RPadTouch)) {
-		out.rx = pad_axis(in.rpad_x, config_.right_pad_sensitivity);
-		out.ry = pad_axis(in.rpad_y, config_.right_pad_sensitivity);
-	}
+	if (!right_pad_is_gyro_switch && (in.buttons & RPadTouch))
+		apply_pad(config_.right_pad, in.rpad_x, in.rpad_y,
+			  config_.right_pad_sensitivity, out);
 
-	// Gyro: rotation speed -> stick deflection, shaped with a response curve and lifted over the
-	// game's dead zone, added to the physical stick.
-	const float speed = std::sqrt(vel_x_ * vel_x_ + vel_y_ * vel_y_);
-	if (speed > 0.0f) {
-		const float full = std::max(config_.gyro_full_scale_dps, 1.0f);
-		const float curved = std::pow(std::min(1.0f, speed / full),
-					      config_.gyro_curve);
-		const float dead =
-			std::clamp(config_.gyro_deadzone_offset, 0.0f, 0.9f);
-		const float shaped = dead + (1.0f - dead) * curved;
-		out.rx =
-			clamp_axis(out.rx + vel_x_ / speed * shaped * kAxisMax);
-		out.ry =
-			clamp_axis(out.ry + vel_y_ / speed * shaped * kAxisMax);
-	}
+	// Both are added to the physical stick.
+	add_velocity(vel_x_, vel_y_, config_.gyro_full_scale_dps,
+		     config_.gyro_curve, config_.gyro_deadzone_offset, out);
+	if (!right_pad_is_gyro_switch &&
+	    std::hypot(pad_vel_x_, pad_vel_y_) >= kPadMouseMinMmS)
+		add_velocity(pad_vel_x_, pad_vel_y_,
+			     config_.pad_mouse_full_mm_s, 1.0f,
+			     config_.pad_mouse_deadzone_offset, out);
 	return out;
 }
 

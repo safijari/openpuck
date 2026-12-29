@@ -64,6 +64,7 @@ enum Button : uint32_t {
 	LGripTouch = 1u << 24,
 	RGripTouch = 1u << 25,
 	Guide = 1u << 26,
+	QAM = 1u << 27,
 };
 
 // Bits of HostStatus::flags.

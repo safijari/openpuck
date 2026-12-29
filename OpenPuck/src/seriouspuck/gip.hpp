@@ -109,11 +109,22 @@ class GipDevice {
 	// True once when the console tried to authenticate before the controller was ready: the
 	// glue reconnects USB so the console starts again.
 	bool take_reconnect_request();
+	void request_reconnect()
+	{
+		reconnect_ = true;
+	}
 
 	// Also send the console's rumble commands to the real controller.
 	void set_forward_rumble(bool on)
 	{
 		forward_rumble_ = on;
+	}
+	// True once after the console told the controller to switch off.
+	bool take_power_off()
+	{
+		const bool off = power_off_;
+		power_off_ = false;
+		return off;
 	}
 	bool rumble_changed() const
 	{
@@ -156,6 +167,7 @@ class GipDevice {
 
 	State state_ = State::NotReady;
 	uint32_t announce_timer_ = 0;
+	uint32_t announce_serial_ = 0;
 	bool waiting_ack_ = false;
 	uint32_t ack_start_ = 0;
 	uint32_t last_queue_ms_ = 0;
@@ -167,9 +179,13 @@ class GipDevice {
 	bool reconnect_ = false;
 
 	uint32_t keep_alive_ms_ = 0;
-	uint8_t keep_alive_sequence_ = 1;
-	bool guide_pressed_ = false;
-	uint8_t keycode_sequence_ = 0;
+	// System messages (keep-alive, Guide) share one counter.
+	uint8_t system_sequence_ = 1;
+	bool guide_pressed_ = false; // as last sent
+	bool guide_wait_release_ = false;
+	bool guide_unacked_ = false;
+	uint8_t guide_tries_ = 0;
+	uint32_t guide_ms_ = 0;
 	uint8_t report_counter_ = 0;
 	uint8_t last_report_[kMaxGipSize]{};
 	uint8_t last_report_len_ = 0;
@@ -181,6 +197,7 @@ class GipDevice {
 	GipRumble rumble_{};
 	bool rumble_changed_ = false;
 	bool forward_rumble_ = false;
+	bool power_off_ = false;
 };
 
 class GipHost {
@@ -236,6 +253,82 @@ class GipHost {
 	bool pending_relay_ = false;
 	bool pending_report_ = false;
 };
+
+// Decides when the real controller has to start over. It stays powered through a
+// reboot of the nRF or a console restart, and once it has authenticated one
+// session it does not answer the next one until it is reset.
+class PadRestart {
+    public:
+	enum class Step : uint8_t {
+		None,
+		Reset, // BridgeCommand::ResetPad, then kPadReset to the controller
+		Retry, // it did not come back: BridgeCommand::ResetPad alone
+	};
+
+	void console_opened()
+	{
+		wanted_ = true;
+	}
+	// Returns whether this is the first packet since the last reset.
+	bool auth_relayed()
+	{
+		const bool first = !used_;
+		used_ = true;
+		return first;
+	}
+	void status(bool ready);
+	Step take(uint32_t now_ms);
+
+    private:
+	bool wanted_ = false;
+	bool known_ = false; // a status arrived since boot
+	bool ready_ = false;
+	// Until a status says otherwise, a session from before our own reboot.
+	bool used_ = true;
+	bool waiting_ = false;
+	uint32_t reset_ms_ = 0;
+};
+
+// Notices a console that lost its session with us without enumerating the device
+// again, for which only a USB reconnect helps:
+//  - after standby it may just resume the port, or never have suspended it, and
+//    then waits for the announcement of a controller it has forgotten;
+//  - its authentication may stall;
+//  - woken from standby, it may enumerate us and then never answer.
+class SessionGuard {
+    public:
+	enum Reason : uint8_t {
+		None = 0,
+		Standby = 1,
+		AuthStalled = 2,
+		Unanswered = 4
+	};
+
+	void opened(uint32_t now_ms);
+	void power_off(uint32_t now_ms);
+	void console_packet(uint32_t now_ms);
+	void answered(); // the console reacted to the announcement
+	void auth_relayed();
+	void auth_completed();
+	// Call every loop. Anything but None asks for a reconnect.
+	Reason tick(uint32_t now_ms, bool suspended);
+
+    private:
+	bool open_ = false;
+	bool was_suspended_ = false;
+	bool resumed_ = false;
+	uint32_t resumed_ms_ = 0;
+	bool powered_off_ = false;
+	uint32_t power_off_ms_ = 0;
+	bool auth_running_ = false;
+	uint32_t opened_ms_ = 0;
+	uint8_t auth_retries_ = 0;
+	bool answered_ = false;
+	uint8_t wake_retries_ = 0; // reconnects left for this wake-up
+};
+
+// GIP power mode command (0x05) "reset", mode 7 as Linux xone names it.
+constexpr uint8_t kPadReset[] = { 0x05, 0x20, 0x01, 0x01, 0x07 };
 
 // Reads a controller's input report (GIP_INPUT_REPORT) into `out`; Guide is not part of it.
 // Returns false for any other packet.

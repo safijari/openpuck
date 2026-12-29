@@ -13,13 +13,26 @@ namespace seriouspuck
 namespace
 {
 
+// Also the interval at which MS-GIPUSB has the device repeat the announcement
+// until the host answers.
 constexpr uint32_t kAnnounceDelayMs = 500;
 constexpr uint32_t kAckTimeoutMs = 2000;
 // device: queued packets (descriptor chunks) apart
 constexpr uint32_t kQueueIntervalMs = 35;
 constexpr uint32_t kKeepAliveMs = 15000;
+constexpr uint8_t kNeedsAck = 0x10; // flags byte of the header
+constexpr uint32_t kGuideRetryMs = 40;
+constexpr uint8_t kGuideTries = 5;
 constexpr uint32_t kHostReportIntervalMs = 15;
 constexpr uint32_t kHostAnnounceTimeoutMs = 250;
+constexpr uint32_t kPadResetTimeoutMs = 3000;
+// A console that does enumerate again after standby has done so by then.
+constexpr uint32_t kReopenTimeoutMs = 3000;
+constexpr uint32_t kAuthTimeoutMs = 15000;
+constexpr uint8_t kAuthRetries = 3;
+// Several announcements long. The retries span the console's start-up.
+constexpr uint32_t kAnswerTimeoutMs = 6000;
+constexpr uint8_t kWakeRetries = 10;
 
 // Auth finished: the console sends GIP_AUTH with data 01 00 (01 07 = failed).
 constexpr uint8_t kAuthReady[] = { 0x01, 0x00 };
@@ -72,6 +85,10 @@ constexpr uint8_t kLedOn[] = {
 	0x01,
 	0x14,
 };
+// Power mode "off" of GIP command 0x05, as Linux xone names it (0 = on, 1 = sleep, 7 = reset).
+constexpr uint8_t kPowerOffMode = 0x04;
+// Sent when the focus moves between a game and the guide.
+constexpr uint8_t kPowerQuiesceMode = 0x05;
 constexpr uint8_t kRumbleOn[] = {
 	0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0xeb,
 };
@@ -143,6 +160,10 @@ uint16_t GipDevice::input_report(const XboxState &s, uint8_t sequence,
 		out[11 + 2 * i] = static_cast<uint8_t>(
 			static_cast<uint16_t>(axes[i]) >> 8);
 	}
+	// Share: the console function map interface in kDescriptor puts it in the first of the 18
+	// bytes after the gamepad state. Hosts find it by counting 18 bytes back from the packet's
+	// end, so kInputPayload must not change.
+	out[18] = (b & XboxShare) ? 0x01 : 0x00;
 	return 4 + kInputPayload;
 }
 
@@ -154,13 +175,17 @@ void GipDevice::reset(uint32_t now_ms)
 	to_pad_.clear();
 	state_ = State::ReadyAnnounce;
 	announce_timer_ = now_ms;
+	announce_serial_ = now_ms;
 	waiting_ack_ = false;
 	auth_passthrough_ = false;
 	auth_completed_ = false;
 	keep_alive_ms_ = now_ms;
-	keep_alive_sequence_ = 1;
+	system_sequence_ = 1;
 	guide_pressed_ = false;
-	keycode_sequence_ = 0;
+	// A press from before the session, such as the one that woke the console,
+	// is not meant for it.
+	guide_wait_release_ = true;
+	guide_unacked_ = false;
 	report_counter_ = 0;
 	last_report_len_ = 0;
 	pending_ = Pending::None;
@@ -226,7 +251,20 @@ void GipDevice::on_console_packet(const uint8_t *data, uint16_t len)
 	}
 
 	switch (command) {
+	case GIP_POWER_MODE_DEVICE_CONFIG:
+		if (incoming_.getDataLength() >= 1 &&
+		    incoming_.getData()[0] == kPowerOffMode)
+			power_off_ = true;
+		if (incoming_.getDataLength() >= 1 &&
+		    incoming_.getData()[0] == kPowerQuiesceMode) {
+			rumble_ = GipRumble{};
+			rumble_changed_ = true;
+		}
+		break;
 	case GIP_ACK_RESPONSE:
+		// byte 5: the acknowledged command
+		if (len >= 6 && data[5] == GIP_VIRTUAL_KEYCODE)
+			guide_unacked_ = false;
 		waiting_ack_ = false;
 		break;
 	case GIP_DEVICE_DESCRIPTOR:
@@ -279,15 +317,27 @@ void GipDevice::tick(uint32_t now_ms)
 	}
 	switch (state_) {
 	case State::ReadyAnnounce:
-		if (now_ms - announce_timer_ > kAnnounceDelayMs) {
+	case State::WaitDescriptorRequest:
+		// A console waking up opens the interface before it listens, so a
+		// single announcement gets lost.
+		if (now_ms - announce_timer_ > kAnnounceDelayMs &&
+		    to_console_.empty()) {
 			uint8_t announce[sizeof(kAnnounce)];
 			std::memcpy(announce, kAnnounce, sizeof(kAnnounce));
-			// pseudo serial, as GP2040-CE
-			announce[3] = static_cast<uint8_t>(now_ms);
-			announce[4] = static_cast<uint8_t>(now_ms >> 8);
-			announce[5] = static_cast<uint8_t>(now_ms >> 16);
+			// pseudo serial, as GP2040-CE; the same in every repeat, or
+			// the console would see another controller each time
+			announce[3] = static_cast<uint8_t>(announce_serial_);
+			announce[4] =
+				static_cast<uint8_t>(announce_serial_ >> 8);
+			announce[5] =
+				static_cast<uint8_t>(announce_serial_ >> 16);
+			if (state_ == State::WaitDescriptorRequest)
+				system_sequence_ =
+					next_sequence(system_sequence_);
+			announce_timer_ = now_ms;
 			outgoing_.reset();
-			outgoing_.setAttributes(GIP_ANNOUNCE, 1, 1, 0, 0);
+			outgoing_.setAttributes(GIP_ANNOUNCE, system_sequence_,
+						1, 0, 0);
 			outgoing_.setData(announce, sizeof(announce));
 			push_generated(to_console_, outgoing_);
 			state_ = State::WaitDescriptorRequest;
@@ -312,6 +362,8 @@ void GipDevice::tick(uint32_t now_ms)
 const GipPacket *GipDevice::next(uint32_t now_ms, const XboxState &state)
 {
 	pending_ = Pending::None;
+	if (!(state.buttons & XboxGuide))
+		guide_wait_release_ = false;
 	if (!to_console_.empty() &&
 	    (auth_passthrough_ || now_ms - last_queue_ms_ > kQueueIntervalMs)) {
 		current_ = to_console_.front();
@@ -331,7 +383,8 @@ const GipPacket *GipDevice::next(uint32_t now_ms, const XboxState &state)
 	}
 
 	if (now_ms - keep_alive_ms_ > kKeepAliveMs) {
-		header(current_.data, GIP_KEEPALIVE, true, keep_alive_sequence_,
+		pending_sequence_ = next_sequence(system_sequence_);
+		header(current_.data, GIP_KEEPALIVE, true, pending_sequence_,
 		       sizeof(kKeepAlive));
 		std::memcpy(current_.data + 4, kKeepAlive, sizeof(kKeepAlive));
 		current_.len = 4 + sizeof(kKeepAlive);
@@ -339,11 +392,17 @@ const GipPacket *GipDevice::next(uint32_t now_ms, const XboxState &state)
 		return &current_;
 	}
 
-	const bool guide = (state.buttons & XboxGuide) != 0;
-	if (guide != guide_pressed_) {
-		pending_sequence_ = next_sequence(keycode_sequence_);
+	const bool guide = (state.buttons & XboxGuide) && !guide_wait_release_;
+	// The console was seen missing about every third Guide packet. A missed
+	// release makes a short press count as held, so ask for an ACK, as the
+	// Xbox One S controller does, and repeat the state until it comes.
+	const bool repeat = guide_unacked_ && guide_tries_ < kGuideTries &&
+			    now_ms - guide_ms_ > kGuideRetryMs;
+	if (guide != guide_pressed_ || repeat) {
+		pending_sequence_ = next_sequence(system_sequence_);
 		header(current_.data, GIP_VIRTUAL_KEYCODE, true,
 		       pending_sequence_, 2);
+		current_.data[1] |= kNeedsAck;
 		std::memcpy(current_.data + 4, guide ? kGuideOn : kGuideOff, 2);
 		current_.len = 6;
 		pending_ = Pending::Guide;
@@ -371,11 +430,17 @@ void GipDevice::sent(uint32_t now_ms)
 		break;
 	case Pending::KeepAlive:
 		keep_alive_ms_ = now_ms;
-		keep_alive_sequence_ = next_sequence(keep_alive_sequence_);
+		system_sequence_ = pending_sequence_;
 		break;
 	case Pending::Guide:
-		keycode_sequence_ = pending_sequence_;
-		guide_pressed_ = !guide_pressed_;
+		system_sequence_ = pending_sequence_;
+		if (guide_pressed_ != (current_.data[4] != 0)) {
+			guide_pressed_ = !guide_pressed_;
+			guide_tries_ = 0;
+		}
+		guide_tries_++;
+		guide_unacked_ = true;
+		guide_ms_ = now_ms;
 		break;
 	case Pending::Input:
 		report_counter_ = pending_sequence_;
@@ -520,6 +585,109 @@ void GipHost::sent(uint32_t now_ms)
 		last_report_ms_ = now_ms;
 	}
 	pending_relay_ = pending_report_ = false;
+}
+
+void PadRestart::status(bool ready)
+{
+	known_ = true;
+	ready_ = ready;
+	if (ready)
+		waiting_ = false;
+	else
+		used_ = false;
+}
+
+PadRestart::Step PadRestart::take(uint32_t now_ms)
+{
+	if (waiting_ && now_ms - reset_ms_ > kPadResetTimeoutMs) {
+		waiting_ = false;
+		return Step::Retry;
+	}
+	if (!wanted_ || !known_)
+		return Step::None;
+	wanted_ = false;
+	if (!ready_ || !used_)
+		return Step::None;
+	ready_ = used_ = false;
+	waiting_ = true;
+	reset_ms_ = now_ms;
+	return Step::Reset;
+}
+
+void SessionGuard::opened(uint32_t now_ms)
+{
+	open_ = true;
+	opened_ms_ = now_ms;
+	resumed_ = powered_off_ = auth_running_ = answered_ = false;
+}
+
+void SessionGuard::answered()
+{
+	answered_ = true;
+}
+
+void SessionGuard::power_off(uint32_t now_ms)
+{
+	powered_off_ = true;
+	power_off_ms_ = now_ms;
+}
+
+void SessionGuard::console_packet(uint32_t now_ms)
+{
+	// Right after the command the console is still shutting down.
+	if (powered_off_ && now_ms - power_off_ms_ > kReopenTimeoutMs) {
+		powered_off_ = false;
+		resumed_ = true;
+		resumed_ms_ = now_ms;
+		wake_retries_ = kWakeRetries;
+	}
+}
+
+void SessionGuard::auth_relayed()
+{
+	auth_running_ = true;
+}
+
+void SessionGuard::auth_completed()
+{
+	auth_running_ = false;
+	auth_retries_ = 0;
+	wake_retries_ = 0;
+}
+
+SessionGuard::Reason SessionGuard::tick(uint32_t now_ms, bool suspended)
+{
+	if (suspended) {
+		was_suspended_ = true;
+		resumed_ = false;
+		// Time asleep is no stall.
+		opened_ms_ = now_ms;
+		return None;
+	}
+	if (was_suspended_) {
+		was_suspended_ = false;
+		resumed_ = open_;
+		wake_retries_ = kWakeRetries;
+		resumed_ms_ = now_ms;
+	}
+	if (resumed_ && now_ms - resumed_ms_ > kReopenTimeoutMs) {
+		open_ = resumed_ = powered_off_ = auth_running_ = false;
+		return Standby;
+	}
+	if (open_ && !answered_ && !resumed_ && wake_retries_ &&
+	    now_ms - opened_ms_ > kAnswerTimeoutMs) {
+		wake_retries_--;
+		open_ = false;
+		return Unanswered;
+	}
+	if (auth_running_ && now_ms - opened_ms_ > kAuthTimeoutMs) {
+		auth_running_ = false;
+		if (auth_retries_ >= kAuthRetries)
+			return None;
+		auth_retries_++;
+		return AuthStalled;
+	}
+	return None;
 }
 
 bool parse_input_report(const uint8_t *data, uint16_t len, XboxState &out)
