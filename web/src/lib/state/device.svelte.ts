@@ -66,6 +66,8 @@ class DeviceState {
 	 * it is faster, and the only one that can update firmware.
 	 */
 	carrier = $state<Carrier>('usb');
+	/** Shown by the Bluetooth button: the log is out of sight on a phone. */
+	bleProblem = $state('');
 
 	private usb: Transport;
 	private ble: BleTransport;
@@ -98,6 +100,7 @@ class DeviceState {
 		flight: false,
 		lizard: false,
 		rf: false,
+		xs: false,
 	});
 
 	/**
@@ -194,7 +197,9 @@ class DeviceState {
 	}
 
 	get anyBusy() {
-		return this.busy.capture || this.busy.backup || this.busy.flight || this.busy.lizard || this.busy.rf;
+		return (
+			this.busy.capture || this.busy.backup || this.busy.flight || this.busy.lizard || this.busy.rf || this.busy.xs
+		);
 	}
 
 	init() {
@@ -228,7 +233,9 @@ class DeviceState {
 		// With a puck already on USB this is a deliberate switch of carrier
 		// (or a second puck); the USB session stays as it is until BLE is up.
 		if (!this.usb.connected) this.conn = 'connecting';
+		this.bleProblem = '';
 		const ok = await this.ble.connect();
+		this.bleProblem = this.ble.problem;
 		if (!ok && this.conn === 'connecting') this.conn = 'disconnected';
 	}
 
@@ -714,7 +721,7 @@ class DeviceState {
 	demo = $state(false);
 
 	/** Renders the shell against a recorded blob, for layout work without hardware. */
-	loadFixture() {
+	loadFixture(blob = buildBlob()) {
 		// Fixture mode skips init(), so diagnostics still needs its port.
 		diag.bind({
 			get connected() {
@@ -725,7 +732,7 @@ class DeviceState {
 			readRaw: (n) => this.transport.readRaw(n),
 		});
 		this.demo = true;
-		this.applyBlob(buildBlob());
+		this.applyBlob(blob);
 		this.conn = 'connected';
 		this.lizardLoaded = true; // no device to dump from
 		this.lizard = structuredClone(FIXTURE_LIZARD);

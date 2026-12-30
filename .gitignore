@@ -2,6 +2,8 @@
 .idea
 *.log
 *.json
+!web/public/xs/builds.json
+!docs/xs/builds.json
 tmp/
 build/
 release_assets/

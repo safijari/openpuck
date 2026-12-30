@@ -43,6 +43,11 @@ bool g_hapticRelay = true;
 // Per-slot reconnect block. 0 = idle; non-zero = drop haptics aimed at this slot until millis() catches up.
 unsigned long g_hapticBlockUntil[NSLOT] = { 0 };
 
+#if SERIOUSPUCK
+// Last time every controller was told to switch off, 0 = never.
+static unsigned long s_shutdownMs = 0;
+#endif
+
 // Controller power-off. CONFIRMED from a real Windows USB capture of the Valve puck: Steam's "turn off
 // controller" is the single feature-0x01 command 0x9F with payload ASCII "off!" (6F 66 66 21). The dongle
 // forwards host feature reports verbatim, so the controller acts on report 0x9F directly -- we relay it the
@@ -50,6 +55,10 @@ unsigned long g_hapticBlockUntil[NSLOT] = { 0 };
 // leave the controller on.
 void hapticSendShutdown(uint8_t slot)
 {
+#if SERIOUSPUCK
+	if (slot == 0xFF)
+		s_shutdownMs = millis() | 1;
+#endif
 	static const uint8_t OFF[4] = { 0x6f, 0x66, 0x66, 0x21 }; // "off!"
 	// slot-targeted: Steam's 0x9F arrives on ONE controller's interface and must power off only that
 	// controller (broadcasting it killed every connected controller when the user turned off one). The
@@ -687,7 +696,11 @@ static bool modeWantsImu(uint8_t m)
 	return m == MODE_SW_PRO || m == MODE_SW_JC2 || m == MODE_PS5 ||
 	       m == MODE_PS5_GAME || m == MODE_HIDGYRO || m == MODE_DS4_GAME ||
 	       m == MODE_PS3 || m == MODE_DINPUT || m == MODE_SINPUT ||
-	       m == MODE_PS5_AUTH;
+	       m == MODE_PS5_AUTH
+#if SERIOUSPUCK
+	       || m == MODE_XBONE // gyro aim
+#endif
+		;
 }
 // Steam can leave the controller's persisted IMU mode off, and it survives across pucks. Every emulated
 // gyro mode needs the raw RF samples that setting suppresses, so write raw accel + gyro for this slot.
@@ -934,7 +947,15 @@ void hapticTask()
 	// short-Steam-press remote wakeup stays available (see haptics.h). Disarm either way so re-enabling it
 	// mid-suspend can't fire late.
 	if (suspArmed && vbus && (millis() - suspSinceMs) >= SUSPEND_OFF_MS) {
-		if (g_suspendOff)
+#if SERIOUSPUCK
+		// An Xbox orders the power-off itself shortly before it suspends the
+		// port. A controller that is on by now was switched on by the user.
+		const bool done = s_shutdownMs &&
+				  millis() - s_shutdownMs < 2 * SUSPEND_OFF_MS;
+#else
+		const bool done = false;
+#endif
+		if (g_suspendOff && !done)
 			hapticSendShutdown();
 		suspArmed = false; // fire once per suspend
 	}

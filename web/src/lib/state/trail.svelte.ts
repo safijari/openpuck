@@ -13,7 +13,10 @@ export interface TrailEntry {
 function load(): TrailEntry[] {
 	try {
 		const raw = localStorage.getItem(KEY);
-		return raw ? (JSON.parse(raw) as TrailEntry[]) : [];
+		if (!raw) return [];
+		// legacy.html shares this key but names the message field `m`.
+		const saved = JSON.parse(raw) as { t: number; msg?: string; m?: string }[];
+		return saved.map((e) => ({ t: e.t, msg: e.msg ?? e.m ?? '' }));
 	} catch {
 		return [];
 	}

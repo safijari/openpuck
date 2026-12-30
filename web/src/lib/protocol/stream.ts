@@ -14,7 +14,7 @@
 
 /** First and last device->host frame marker; every id in between is assigned. */
 const MARK_MIN = 0xa5;
-const MARK_MAX = 0xad;
+const MARK_MAX = 0xae;
 
 /** Lizard map dump: its second byte is a record COUNT, not a byte length. */
 const MARK_LIZARD = 0xaa;

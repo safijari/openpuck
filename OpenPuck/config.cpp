@@ -5,12 +5,20 @@
 #include <InternalFileSystem.h>
 #include <string.h>
 #include <stddef.h> // offsetof (CFG_LEN_MIN, the short-file accept threshold)
+#if SERIOUSPUCK
+#include "xs_config.h"
+#endif
 using namespace Adafruit_LittleFS_Namespace;
 
 uint8_t g_usbMode = 0;
 bool g_xbox = false;
 uint8_t g_chordBtn[3] = {
+#if SERIOUSPUCK
+	MODE_LIZARD, MODE_XBONE,
+	MODE_SW_PRO // SeriousPuck: back4+X -> Xbox One/Series
+#else
 	MODE_LIZARD, MODE_XBOX, MODE_SW_PRO
+#endif
 }; // back4+B/X/Y -> these modes (A always STEAM); Y defaults to Switch Pro
 // back4+D-pad (left/up/right/down). Defaults are the console personalities that ship WITHOUT a config
 // interface -- those modes can't be entered from the panel-less side any other way, and back4+A still returns
@@ -19,6 +27,9 @@ uint8_t g_chordDpad[4] = { MODE_PS3, MODE_DS4_GAME, MODE_PS5_GAME,
 			   MODE_SW_HORI };
 bool g_persistMode = false;
 uint8_t g_bootMode = 0xFF;
+#if SERIOUSPUCK
+bool g_bootModeExplicit = false;
+#endif
 
 bool g_isMachineInternal = false;
 
@@ -82,6 +93,15 @@ void applyActiveType()
 	g_ledBright = t.ledBright;
 	g_padStick[0] = g_padStickCfg[g_etype][0];
 	g_padStick[1] = g_padStickCfg[g_etype][1];
+#if SERIOUSPUCK
+	// Mode 15 shares ET_XBOX but has its own settings table; the haptics code reads these mirrors.
+	if (g_usbMode == MODE_XBONE) {
+		const uint8_t *v = xsConfig().v;
+		g_padHaptics = v[seriouspuck::XsPadHaptics];
+		g_rumble = v[seriouspuck::XsSteamRumble];
+		g_ledBright = v[seriouspuck::XsLedBright];
+	}
+#endif
 }
 // poll rate defaults to POLL_US_DEFAULT (250 Hz), matching the real Valve puck (see config.h). The
 // delivered report rate equals the poll rate (fresh IMU in every reply). Live-adjustable via console
@@ -286,6 +306,9 @@ void loadCfg()
 			if (c.bootMode != 0xFF) {
 				g_usbMode = modeValid(c.bootMode) ? c.bootMode :
 								    0;
+#if SERIOUSPUCK
+				g_bootModeExplicit = true;
+#endif
 				consume = true;
 			} else
 				g_usbMode = g_persistMode ? (modeValid(c.mode) ?
@@ -293,7 +316,11 @@ void loadCfg()
 								     0) :
 							    0;
 			static const uint8_t CHORD_DEF[3] = { MODE_LIZARD,
+#if SERIOUSPUCK
+							      MODE_XBONE,
+#else
 							      MODE_XBOX,
+#endif
 							      MODE_SW_PRO };
 			for (int i = 0; i < 3; i++)
 				g_chordBtn[i] = modeValid(c.chordBtn[i]) ?

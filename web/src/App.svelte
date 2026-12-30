@@ -16,7 +16,10 @@
 	import { bleSupported, device, supported, usbSupported } from '$lib/state/device.svelte';
 	import { pair } from '$lib/state/pair.svelte';
 	import { rf } from '$lib/state/rf.svelte';
+	import { xs } from '$lib/state/xs.svelte';
+	import { buildXsBlob, buildXsReply } from '$lib/protocol/fixtures';
 	import { logs } from '$lib/state/log.svelte';
+	import ArrowLeftIcon from '@lucide/svelte/icons/arrow-left';
 	import BluetoothIcon from '@lucide/svelte/icons/bluetooth';
 	import TriangleAlertIcon from '@lucide/svelte/icons/triangle-alert';
 
@@ -54,6 +57,10 @@
 	} else if (fixture === 'true') {
 		device.loadFixture();
 		logs.ok('loaded v17 fixture (no device attached)');
+	} else if (fixture === 'xs') {
+		device.loadFixture(buildXsBlob());
+		xs.loadFixture(buildXsReply());
+		logs.ok('loaded XS fixture (no device attached)');
 	} else if (supported) {
 		device.init();
 		// The RF card refreshes its own 0xAD frames off the status-blob poll.
@@ -64,6 +71,19 @@
 		pair.loadCloneRecs();
 	}
 	ui.listenToHash();
+	const openFlashTab = () => {
+		if (location.hash === '#flash') xs.group = 'firmware';
+	};
+	openFlashTab();
+	window.addEventListener('hashchange', openFlashTab);
+
+	// A board in its bootloader is not connected, so this tab of the Xbox Series
+	// settings has to stay when the puck goes away.
+	const flashOnly = $derived(!device.connected && ui.section === 'mapping' && xs.group === 'firmware');
+	function openFlash() {
+		xs.group = 'firmware';
+		ui.go('mapping');
+	}
 
 	// The Firmware section is not offered over Bluetooth; leave it if the
 	// panel moves onto Bluetooth while it is showing.
@@ -90,9 +110,22 @@
 			<!-- The rail stays available with no puck attached: the sniffer is a
 			     separate board and must be reachable on its own. -->
 			<Rail />
-			<main class="min-w-0 flex-1 overflow-y-auto p-3 sm:p-4">
+			<!-- relative: the hidden inputs of the switches are absolutely positioned and
+			     would otherwise stretch the page itself to the height of the section. -->
+			<main class="relative min-w-0 flex-1 overflow-y-auto p-3 sm:p-4">
 				<div class="mx-auto max-w-[1600px]">
-					{#if device.connected || !NEEDS_PUCK.has(ui.section)}
+					{#if flashOnly}
+						<button type="button" class="btn preset-tonal-surface btn-sm mb-4" onclick={() => (xs.group = 'buttons')}>
+							<ArrowLeftIcon size={14} /> Back to connecting
+						</button>
+						{#await import('$lib/sections/XsFlash.svelte')}
+							<p class="text-app-muted p-6 text-sm">Loading…</p>
+						{:then mod}
+							<mod.default />
+						{:catch err}
+							<p class="text-error-700-300 p-6 text-sm">Could not load this section: {err.message}</p>
+						{/await}
+					{:else if device.connected || !NEEDS_PUCK.has(ui.section)}
 						<!--
 							Keyed on the section so moving away from a broken one clears
 							the error. Without a boundary a single render failure blanks
@@ -158,6 +191,9 @@
 									</button>
 								{/if}
 							</div>
+							{#if device.bleProblem}
+								<p class="text-error-700-300 mt-3 max-w-lg text-sm" role="alert">{device.bleProblem}</p>
+							{/if}
 							{#if bleSupported}
 								<p class="text-app-muted mt-3 max-w-lg text-xs">
 									Bluetooth reaches a puck that is plugged into something else — a console, a dock, a TV. It is off
@@ -169,6 +205,12 @@
 									class="text-primary-700-300 hover:underline"
 									href="./WEBUSB_LINUX.md">WEBUSB_LINUX.md</a
 								>.
+							</p>
+							<p class="text-app-muted mt-6 text-xs">
+								Board in its bootloader?
+								<button type="button" class="text-primary-700-300 underline" onclick={openFlash}>
+									Flash the XS firmware
+								</button>, browser flags and wiring included.
 							</p>
 							{#if ui.section !== 'sniffer'}
 								<p class="text-app-muted mt-6 text-xs">

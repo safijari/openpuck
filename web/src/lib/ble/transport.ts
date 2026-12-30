@@ -45,6 +45,8 @@ const ACC_MAX = 8192;
  * the rest is margin for walking back into range.
  */
 const RECONNECT_FOR_MS = 60_000;
+/** Pause between connection attempts; an advertisement cuts it short. */
+const RETRY_MS = 1500;
 
 export const bleSupported = typeof navigator !== 'undefined' && !!navigator.bluetooth;
 
@@ -63,6 +65,8 @@ export class BleTransport implements PuckTransport {
 	private writing: Promise<void> = Promise.resolve();
 	/** Bumped by close() so a reconnect loop from an older session stops. */
 	private session = 0;
+	/** Why the last connect() failed; '' when it worked or the picker was dismissed. */
+	problem = '';
 
 	constructor(events: TransportEvents, log: TransportLogger) {
 		this.events = events;
@@ -80,12 +84,20 @@ export class BleTransport implements PuckTransport {
 			return false;
 		}
 		this.close();
+		this.problem = '';
 		let d: BTDevice;
 		try {
 			d = await navigator.bluetooth!.requestDevice({ filters: [{ services: [BLE_SERVICE] }] });
 		} catch (e) {
 			// Dismissing the picker rejects too; that is not worth an error line.
-			if ((e as Error).name !== 'NotFoundError') this.log.error(`bluetooth: ${(e as Error).message}`);
+			// The name alone does not tell: a browser with Web Bluetooth switched
+			// off, as Brave ships it, rejects with NotFoundError as well.
+			const { name, message } = e as Error;
+			if (name === 'NotFoundError' && /cancel/i.test(message)) return false;
+			this.problem = /disabled/i.test(message)
+				? 'This browser has Web Bluetooth switched off. In Brave turn on “Web Bluetooth API” in brave://flags; on Linux every browser also needs “Experimental Web Platform features”. The XS firmware tab lists the addresses.'
+				: message;
+			this.log.error(`bluetooth: ${message}`);
 			return false;
 		}
 		this.dev = d;
@@ -121,12 +133,18 @@ export class BleTransport implements PuckTransport {
 			const rx = await svc.getCharacteristic(CHAR_RX);
 			this.acc = new Uint8Array(0);
 			tx.addEventListener('characteristicvaluechanged', this.onNotify);
+			// After a dropped link Chromium on Linux still counts the old
+			// subscription as active: start alone succeeds, yet no notification
+			// ever arrives. Stopping first makes it subscribe on the new link.
+			await tx.startNotifications();
+			await tx.stopNotifications();
 			await tx.startNotifications();
 			if (this.dev !== d) return false;
 			this.tx = tx;
 			this.rx = rx;
 			this.writing = Promise.resolve();
 		} catch (e) {
+			this.problem = `Connection failed: ${(e as Error).message}`;
 			this.log.error(`bluetooth connect failed: ${(e as Error).message}`);
 			this.unlink();
 			return false;
@@ -176,18 +194,50 @@ export class BleTransport implements PuckTransport {
 	 */
 	private async reconnect(session: number) {
 		const deadline = Date.now() + RECONNECT_FOR_MS;
-		while (this.session === session && this.dev && !this.rx && Date.now() < deadline) {
-			await new Promise((r) => setTimeout(r, 1500));
-			if (this.session !== session || !this.dev || this.rx) return;
+		const live = () => this.session === session && !!this.dev && !this.rx;
+		while (live() && Date.now() < deadline) {
+			await this.nextAttempt(this.dev!, RETRY_MS);
+			if (!live()) return;
+			const d = this.dev!;
 			try {
 				// Quiet probe: open() logs its own failures, which would fill the
 				// log with one line per attempt while the puck is still booting.
-				await this.dev.gatt?.connect();
+				await d.gatt?.connect();
 			} catch {
 				continue;
 			}
-			if (this.session === session && (await this.open())) return;
+			// Closed mid-attempt: the link would stay up with nobody using it,
+			// and a connected puck is invisible to everyone else.
+			if (this.dev?.id !== d.id) d.gatt?.disconnect();
+			if (live() && (await this.open())) return;
 		}
+	}
+
+	/**
+	 * Wait for the next try, or less if the puck is heard. Listening is not just
+	 * for speed: BlueZ forgets an unpaired device soon after it goes quiet, and
+	 * connect() then fails at once however close the puck is, until a scan has
+	 * seen it again.
+	 *
+	 * The scan ends with every wait. It should not run into connect(), where a new
+	 * link was seen dropping, and it must not run on: the adapter reports each
+	 * device once per scan, so an endless one hides the puck from everything on
+	 * the computer, the browser's own picker included.
+	 */
+	private async nextAttempt(d: BTDevice, ms: number) {
+		const scan = new AbortController();
+		// Not awaited: it settles only once the scan is up, or never does.
+		d.watchAdvertisements?.({ signal: scan.signal }).catch(() => {});
+		await new Promise<void>((resolve) => {
+			const done = () => {
+				clearTimeout(t);
+				d.removeEventListener('advertisementreceived', done);
+				resolve();
+			};
+			const t = setTimeout(done, ms);
+			d.addEventListener('advertisementreceived', done);
+		});
+		scan.abort();
 	}
 
 	async send(bytes: number[]): Promise<void> {

@@ -1,0 +1,95 @@
+name: SeriousPuck XS
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/xbox-series'
+  pull_request:
+    paths:
+      - 'OpenPuck/**'
+      - 'SeriousPuck/**'
+      - 'Makefile'
+      - '.github/workflows/seriouspuck.yml'
+
+concurrency:
+  group: seriouspuck-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Host unit tests
+        run: make xs-test
+
+  nrf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+
+      - name: Install adafruit-nrfutil
+        run: pip install adafruit-nrfutil
+
+      - name: Install Adafruit nRF52 core
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config set board_manager.additional_urls https://adafruit.github.io/arduino-board-index/package_adafruit_index.json
+          arduino-cli core update-index
+          arduino-cli core install adafruit:nrf52
+
+      - name: Generate version header
+        run: ./gen_version.sh
+
+      - name: Compile XIAO nRF52840 (S140 7.x and 6.x bootloaders)
+        run: |
+          make xs-nrf
+          make xs-nrf XS_SD=6
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: seriouspuck-nrf52840
+          retention-days: 7
+          if-no-files-found: error
+          path: build/xs/*.uf2
+
+  bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install ARM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi cmake
+
+      # TinyUSB host support comes from the SDK's lib/tinyusb submodule.
+      - name: Fetch pico-sdk
+        run: |
+          git clone --depth 1 --branch 2.3.1 https://github.com/raspberrypi/pico-sdk.git "$RUNNER_TEMP/pico-sdk"
+          git -C "$RUNNER_TEMP/pico-sdk" submodule update --init --depth 1 lib/tinyusb
+
+      - name: Compile XIAO RP2040 bridge
+        run: make xs-bridge PICO_SDK_PATH="$RUNNER_TEMP/pico-sdk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: seriouspuck-rp2040-bridge
+          retention-days: 7
+          if-no-files-found: error
+          path: build/xs/seriouspuck-rp2040-bridge.uf2

@@ -22,6 +22,7 @@ export const MODE_NAMES = [
 	'SInput (SDL native)',
 	'PS5 console (auth adapter)',
 	'Joy-Con 2',
+	'Xbox Series (auth pad)',
 ] as const;
 
 /** Loop stages, indexed by the firmware's stage id. */
@@ -134,6 +135,8 @@ export interface Caps {
 	wake: boolean;
 	/** v25: BLE config console (ble_console): blob p[198..199] flags/interval + field 105 (enable). */
 	bleConsole: boolean;
+	/** SeriousPuck XS build: blob p[200] = 0x58. Mode 15 (Xbox Series) and opcodes 0x26..0x28 / 0xAE. */
+	xs: boolean;
 }
 
 /** Bits of the BLE console flags byte (BLECON_ST_* in ble_console.h). */
@@ -235,6 +238,7 @@ export function parseBlob(p: Uint8Array): DeviceStatus {
 		joycon2: protocol >= 23,
 		wake: protocol >= 24 && p.length > 197,
 		bleConsole: protocol >= 25 && p.length > 199,
+		xs: p.length > 200 && p[200] === 0x58,
 		slots: p.length >= 73,
 		slotStats: p.length >= 179,
 		typeConfig: p.length >= 73 + TYPE_COUNT * 9,

@@ -7,6 +7,7 @@ interface BTCharacteristic {
 	readonly value: DataView | null;
 	writeValueWithResponse(value: BufferSource): Promise<void>;
 	startNotifications(): Promise<BTCharacteristic>;
+	stopNotifications(): Promise<BTCharacteristic>;
 	addEventListener(type: 'characteristicvaluechanged', listener: (ev: Event) => void): void;
 	removeEventListener(type: 'characteristicvaluechanged', listener: (ev: Event) => void): void;
 }
@@ -26,8 +27,11 @@ interface BTDevice {
 	readonly name?: string;
 	readonly id: string;
 	readonly gatt?: BTServer;
-	addEventListener(type: 'gattserverdisconnected', listener: (ev: Event) => void): void;
-	removeEventListener(type: 'gattserverdisconnected', listener: (ev: Event) => void): void;
+	readonly watchingAdvertisements?: boolean;
+	/** Only with chrome://flags/#enable-experimental-web-platform-features. */
+	watchAdvertisements?(options?: { signal?: AbortSignal }): Promise<void>;
+	addEventListener(type: 'gattserverdisconnected' | 'advertisementreceived', listener: (ev: Event) => void): void;
+	removeEventListener(type: 'gattserverdisconnected' | 'advertisementreceived', listener: (ev: Event) => void): void;
 }
 
 interface BTRequestOptions {

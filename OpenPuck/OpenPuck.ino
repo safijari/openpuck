@@ -44,6 +44,11 @@ using namespace Adafruit_LittleFS_Namespace;
 #include "fw_update.h"
 #include "usb_tx.h"
 #include "ble_console.h"
+#if SERIOUSPUCK
+// SeriousPuck: UART link to the RP2040 USB host bridge
+#include "seriouspuck_link.h"
+#include "xs_config.h"
+#endif
 #include <stdio.h>
 
 #if CFG_TUD_HID < 4
@@ -70,8 +75,12 @@ static uint8_t g_usbCfgDesc[512];
 // Per-mode USB serial suffix (modes 1..MODE_MAX: X=xbox N=hori L=lizard P=swpro S=ps5 G=hidgyro Q=ps5game
 // D=ds4game 3=ps3 O=original-xbox J=dinput I=sinput K=ps5 console via auth adapter 2=joycon2 ble).
 // 'C' is reserved for the CDC mode, see puck_hid.cpp
-static const char MODE_SUFFIX[] = { 'X', 'N', 'L', 'P', 'S', 'G', 'Q',
-				    'D', '3', 'O', 'J', 'I', 'K', '2' };
+static const char MODE_SUFFIX[] = {
+	'X', 'N', 'L', 'P', 'S', 'G', 'Q', 'D', '3', 'O', 'J', 'I', 'K', '2',
+#if SERIOUSPUCK
+	'B' // Xbox One / Series (SeriousPuck)
+#endif
+};
 // Fixed-interface flags captured at boot so usbReenumerate (dynamic mount, no reboot) replays them.
 static bool s_dynWantWebusb = false, s_dynWantWakeMouse = false;
 
@@ -154,6 +163,9 @@ void setup()
 	factoryResetOnce(OPK_GIT_HASH);
 #endif
 	loadCfg();
+#if SERIOUSPUCK
+	xsConfigLoad();
+#endif
 	rfApplyStartupLastGoodChannel();
 	loadBonds();
 	// Lizard (desktop) keyboard/mouse binding table. Custom remapping applies ONLY in pure
@@ -170,6 +182,13 @@ void setup()
 		if (g_slot[s].used)
 			rfGenSessionAddr(s);
 
+#if SERIOUSPUCK
+	// SeriousPuck boot policy: with a paired controller, power-on goes straight to the Xbox mode. Steam stays
+	// the default while nothing is paired (pairing runs there) and is reached for one boot with back4+A.
+	if (!g_persistMode && !g_bootModeExplicit && g_usbMode == MODE_STEAM &&
+	    bondedSlotCount() > 0)
+		g_usbMode = MODE_XBONE;
+#endif
 	// decide USB presentation BEFORE registering interfaces
 	g_xbox = !modeIsPuck(g_usbMode);
 	g_active = controllerFor(g_usbMode);
@@ -192,7 +211,13 @@ void setup()
 	// clean-PS modes skip BOTH the wake mouse and WebUSB -- no config panel / host-wake; chord back to Steam
 	// (back-paddle 4 + A) to reach the panel. Normal MODE_PS5 / MODE_HIDGYRO keep wake + panel.
 	const bool psClean = modeIsCleanPS(g_usbMode);
+#if SERIOUSPUCK
+	// the Xbox console wants the bare GIP interface: no wake mouse, no WebUSB (chord to Steam for the panel)
+	const bool xboxClean = g_usbMode == MODE_XBOX ||
+			       g_usbMode == MODE_XBONE;
+#else
 	const bool xboxClean = g_usbMode == MODE_XBOX;
+#endif
 	const bool dynamic = g_active->dynamicMount();
 
 	if (dynamic) {
@@ -283,14 +308,24 @@ void setup()
 	webusbInit(); // also drain the WebUSB status blob from the usbd task (its flush() can block loop() too)
 	hapticInit();
 	static const char *MODE_NAME[] = {
-		"STEAM(puck)",		 "XBOX(xinput+mouse)",
-		"SWITCH(horipad)",	 "LIZARD(puck kb/mouse)",
-		"SWITCH(pro+gyro)",	 "PS5(dualsense)",
-		"HIDGYRO(ds4+motion)",	 "PS5(dualsense,game/clean)",
-		"DS4(ds4,game/clean)",	 "PS3(dualshock3/sixaxis)",
-		"XBOX-OG(controller s)", "DINPUT(joystick+motion)",
-		"SINPUT(sdl-native)",	 "PS5(console via auth adapter)",
-		"SWITCH2(joycon2+mouse)"
+		"STEAM(puck)",
+		"XBOX(xinput+mouse)",
+		"SWITCH(horipad)",
+		"LIZARD(puck kb/mouse)",
+		"SWITCH(pro+gyro)",
+		"PS5(dualsense)",
+		"HIDGYRO(ds4+motion)",
+		"PS5(dualsense,game/clean)",
+		"DS4(ds4,game/clean)",
+		"PS3(dualshock3/sixaxis)",
+		"XBOX-OG(controller s)",
+		"DINPUT(joystick+motion)",
+		"SINPUT(sdl-native)",
+		"PS5(console via auth adapter)",
+		"SWITCH2(joycon2+mouse)",
+#if SERIOUSPUCK
+		"XBONE(series via rp2040 auth bridge)",
+#endif
 	};
 	Serial.printf("# copycat up: unit=%s board=%s, mode=%s\n", g_unit,
 		      g_board,
@@ -336,6 +371,9 @@ void setup()
 	// Flash black box: at ~6s of loop stall (2s before the WDT reset) dump both tasks' stacked PCs + vitals
 	// to a reserved flash page -- the post-mortem channel that survives even the boards that wipe .noinit.
 	faultDiagBlackBoxArm();
+#if SERIOUSPUCK
+	spLinkBegin();
+#endif
 }
 
 // loop-timing diagnostics: poll rate is capped by loop ITERATION time (pacing wants 4000us but the poll only
@@ -400,6 +438,11 @@ void loop()
 		}
 		rfRadioLeave();
 	}
+	// The UART link to the RP2040 bridge never touches NRF_RADIO.
+#if SERIOUSPUCK
+	spLinkTask();
+	xsConfigTask();
+#endif
 	t = micros();
 	faultDiagSetStage(5);
 	hapticTask();
@@ -459,6 +502,11 @@ void loop()
 		}
 		rfRadioLeave();
 	}
+	// The UART link to the RP2040 bridge never touches NRF_RADIO.
+#if SERIOUSPUCK
+	spLinkTask();
+	xsConfigTask();
+#endif
 	faultDiagSetStage(5);
 	hapticTask();
 	faultDiagSetStage(6);

@@ -17,6 +17,12 @@
 #include "usb_tx.h"
 #include "usb_mount.h" // modeSwitchReboot()
 #include "xinput_auth.h"
+#if SERIOUSPUCK
+#include "seriouspuck_link.h"
+#include "mode_xbone.h"
+#include "xs_config.h"
+#include "xs_log.h"
+#endif
 #include <Arduino.h>
 #include <string.h>
 
@@ -29,6 +35,10 @@ Adafruit_USBD_WebUSB usb_web;
 // the panel sends.
 bool xboxOgVendorControlXfer(uint8_t rhport, uint8_t stage,
 			     const tusb_control_request_t *request);
+#if SERIOUSPUCK
+bool xboneVendorControlXfer(uint8_t rhport, uint8_t stage,
+			    const tusb_control_request_t *request);
+#endif
 extern "C" bool
 __real_tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
 				  const tusb_control_request_t *request);
@@ -41,6 +51,10 @@ __wrap_tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
 	if (g_usbMode == MODE_XBOX_OG &&
 	    xboxOgVendorControlXfer(rhport, stage, request))
 		return true;
+#if SERIOUSPUCK
+	if (g_usbMode == MODE_XBONE)
+		return xboneVendorControlXfer(rhport, stage, request);
+#endif
 	return __real_tud_vendor_control_xfer_cb(rhport, stage, request);
 }
 
@@ -112,7 +126,12 @@ static bool boardCommand(uint8_t op)
 //                 state (Jc2WakeState: 0 idle, 1 advertising, 2 unlocking, 3 registering, 4 teardown);
 //                 p[199] wake enable (g_swWakeEn)]
 //                [v25: p[200] BLE config console flags (BLECON_ST_*); p[201] its connection interval, ms]
+//                [XS build: p[202] SeriousPuck XS capability marker (0x58): opcodes 0x26..0x29, 0xAE, 0xAF]
+#if SERIOUSPUCK
+#define WB_PAYLEN 201
+#else
 #define WB_PAYLEN 200
+#endif
 // The blob send is drop-on-full (never blocks loop), so the vendor TX FIFO MUST be able to hold a whole blob
 // -- otherwise tud_vendor_write_available() never reaches the frame size and EVERY frame is dropped (blank
 // panel / stale mappings). The Makefile sets -DCFG_TUD_VENDOR_TX_BUFSIZE=256; guard it here so a build without
@@ -360,6 +379,9 @@ static void webusbBuildBlob(uint8_t *p)
 	// link's connection interval in ms (0 = no browser connected).
 	p[200] = bleConsoleStatus();
 	p[201] = bleConsoleIntervalMs();
+#if SERIOUSPUCK
+	p[202] = 0x58;
+#endif
 }
 
 static void webusbSendBlob()
@@ -641,6 +663,107 @@ static bool webusbSendRfStatus()
 	return true;
 }
 
+#if SERIOUSPUCK
+// SeriousPuck XS settings + bridge diagnostics, asked for with 0x26 / 0x27:
+//   [0xAE][len][version][fieldCount][values...][bridgeAlive][hostFlags][padVid u16][padPid u16]
+//   [badFrames u32][rxBytes u32][uartErrors u32][errorSrc][decoderBad u32][lost u32][ringOverruns u32]
+//   [pinProbe] (SP_PROBE_*)[bridge link revision][nRF link revision][app base >> 12]
+//   [gx gy gz s16][imu timestamp u32][gyro gate flags], the raw gyro of the active
+//   controller so the panel's gyro tester can replay mode 15's mapper.
+//   [usb flags][auth state][console packets u16] (XboneUsbStatus, XB_AUTH_*)
+//   [profile in use][profile count]
+//   [nRF build id u32][nRF build time u32][bridge build id u32][bridge build time u32]
+//   The app base tells the panel which UF2 images this board can take (0x27000 on an S140 7.x
+//   bootloader). 0x28 with command 0x80 re-runs the probe on the nRF instead of
+//   reaching the bridge.
+// The bridge state is only as fresh as its last HostStatus; the panel sends 0x28 Hello first.
+static volatile bool g_xsRequest = false;
+
+#define WB_XS_LEN \
+	(2 + 2 + seriouspuck::XsFieldCount + 10 + 25 + 11 + 4 + 2 + 16)
+
+static void webusbBuildXs(uint8_t *f)
+{
+	const seriouspuck::HostStatus &hs = spLinkHostStatus();
+	const uint32_t bad = spLinkBadFrames();
+	const SpLinkStats st = spLinkStats();
+	uint8_t *q = f;
+	*q++ = 0xAE;
+	*q++ = (uint8_t)(WB_XS_LEN - 2u);
+	*q++ = seriouspuck::kXsSettingsVersion;
+	*q++ = seriouspuck::XsFieldCount;
+	memcpy(q, xsConfig().v, seriouspuck::XsFieldCount);
+	q += seriouspuck::XsFieldCount;
+	*q++ = spLinkBridgeAlive();
+	*q++ = hs.flags;
+	*q++ = (uint8_t)hs.pad_vid;
+	*q++ = (uint8_t)(hs.pad_vid >> 8);
+	*q++ = (uint8_t)hs.pad_pid;
+	*q++ = (uint8_t)(hs.pad_pid >> 8);
+	const uint32_t words[] = { bad, st.rxBytes, st.uartErrors };
+	for (uint32_t w : words)
+		for (uint8_t shift = 0; shift < 32u; shift += 8u)
+			*q++ = (uint8_t)(w >> shift);
+	*q++ = st.errorSrc;
+	const uint32_t tail[] = { st.badFrames, st.lostFrames,
+				  st.ringOverruns };
+	for (uint32_t w : tail)
+		for (uint8_t shift = 0; shift < 32u; shift += 8u)
+			*q++ = (uint8_t)(w >> shift);
+	*q++ = spLinkProbeResult();
+	*q++ = hs.link_revision;
+	*q++ = seriouspuck::kLinkRevision;
+#ifdef FWUP_APP_BASE
+	*q++ = (uint8_t)(FWUP_APP_BASE >> 12);
+#else
+	*q++ = 0x26;
+#endif
+	const int cs = (g_curSlot >= 0 && g_curSlot < NSLOT) ? g_curSlot : 0;
+	const PuckInput &in = g_in[cs];
+	const int16_t g[3] = { in.gx, in.gy, in.gz };
+	memcpy(q, g, 6);
+	q += 6;
+	for (uint8_t shift = 0; shift < 32u; shift += 8u)
+		*q++ = (uint8_t)(in.imuTimestampUs >> shift);
+
+	// Bit 0: right pad touched, bit 1: LT held (pulled or pressed by a remapped button),
+	// bit 2: left grip, bit 3: right grip, bit 4: gyro button.
+	*q++ = ((in.buttons & (TB_RPADT | TB_RPADC)) ? 1u : 0u) |
+	       (xboneAimHeld(in) ? 2u : 0u) |
+	       ((in.buttons & TB_LGRIPT) ? 4u : 0u) |
+	       ((in.buttons & TB_RGRIPT) ? 8u : 0u) |
+	       (xboneGyroButtonHeld(in) ? 16u : 0u);
+
+	const XboneUsbStatus us = xboneUsbStatus();
+	*q++ = us.flags;
+	*q++ = xboneAuthState();
+	*q++ = (uint8_t)us.consolePackets;
+	*q++ = (uint8_t)(us.consolePackets >> 8);
+	*q++ = xsConfigProfile();
+	*q++ = seriouspuck::kXsProfiles;
+	const seriouspuck::BuildStamp own = seriouspuck::build_stamp();
+	const seriouspuck::BuildStamp &bridge = spLinkBridgeBuild();
+	const uint32_t builds[] = { own.id, own.time, bridge.id, bridge.time };
+	for (uint32_t w : builds)
+		for (uint8_t shift = 0; shift < 32u; shift += 8u)
+			*q++ = (uint8_t)(w >> shift);
+}
+
+static bool webusbSendXs()
+{
+	static uint8_t f[WB_XS_LEN];
+
+	if (!usb_web.connected())
+		return true;
+	webusbBuildXs(f);
+	if (tud_vendor_write_available() < sizeof f)
+		return false;
+	usb_web.write(f, sizeof f);
+	usb_web.flush();
+	return true;
+}
+#endif
+
 static void webusbSofDrain(void)
 {
 	// If loop() has stopped beating, it's wedged -- keep pushing the blob (which carries the live stuck stage)
@@ -672,6 +795,10 @@ static void webusbSofDrain(void)
 	}
 	if (g_rfStatusRequest && webusbSendRfStatus())
 		g_rfStatusRequest = false;
+#if SERIOUSPUCK
+	if (g_xsRequest && webusbSendXs())
+		g_xsRequest = false;
+#endif
 }
 // ---- live wedge reporter (0xA9) --------------------------------------------------------------------------
 // THE one channel that survives a loop() wedge on boards that wipe .noinit/GPREGRET across the watchdog reset
@@ -860,7 +987,12 @@ static void webusbDrainCapture()
 #define PANEL_REQ_BLOB 0x01u
 #define PANEL_REQ_BOND 0x02u
 #define PANEL_REQ_RFSTAT 0x04u
+#define PANEL_REQ_XS 0x08u
+#define PANEL_REQ_XSLOG 0x10u
 static uint8_t s_bleReq;
+#if SERIOUSPUCK
+static uint16_t s_xsLogSince;
+#endif
 
 // Schedule a deferred reply frame on the carrier that asked for it.
 static void panelRequest(uint8_t what)
@@ -875,6 +1007,10 @@ static void panelRequest(uint8_t what)
 		g_bondExportRequest = true;
 	if (what & PANEL_REQ_RFSTAT)
 		g_rfStatusRequest = true;
+#if SERIOUSPUCK
+	if (what & PANEL_REQ_XS)
+		g_xsRequest = true;
+#endif
 }
 
 // Commands refused over BLE: each ends with the puck needing a cable (erased
@@ -884,7 +1020,13 @@ static void panelRequest(uint8_t what)
 static bool panelBleRefuses(uint8_t op)
 {
 	return op == 0x0A || op == 0x0B || op == 0x0C ||
-	       (op >= 0x20 && op <= 0x25);
+	       (op >= 0x20 && op <= 0x25)
+#if SERIOUSPUCK
+	       // the BLE link is unauthenticated, and a bridge command can drop
+	       // the RP2040 into its bootloader or cut off the auth pad
+	       || op == 0x28
+#endif
+		;
 }
 
 // BLE counterpart of webusbSofDrain. Unlike USB's drop-on-full, a frame that
@@ -919,6 +1061,21 @@ static void panelBleDrain()
 		if (bleConsoleWrite(f, sizeof f))
 			s_bleReq &= (uint8_t)~PANEL_REQ_RFSTAT;
 	}
+#if SERIOUSPUCK
+	if (s_bleReq & PANEL_REQ_XSLOG) {
+		static uint8_t f[XL_FRAME_MAX];
+
+		if (bleConsoleWrite(f, xsLogFrame(s_xsLogSince, f)))
+			s_bleReq &= (uint8_t)~PANEL_REQ_XSLOG;
+	}
+	if (s_bleReq & PANEL_REQ_XS) {
+		static uint8_t f[WB_XS_LEN];
+
+		webusbBuildXs(f);
+		if (bleConsoleWrite(f, sizeof f))
+			s_bleReq &= (uint8_t)~PANEL_REQ_XS;
+	}
+#endif
 }
 
 // 160 B holds the largest command: a firmware-update data chunk 0x21 = [op][off u32][len][<=128 data]
@@ -952,8 +1109,14 @@ static void panelPump(PanelRx &rx, int (*next)())
 			uint8_t op = buf[0];
 			// 0x16 = test rumble (v21); extend this range whenever a new opcode is added, or the
 			// parser drops it as garbage and the handler below never runs.
+#if SERIOUSPUCK
+			const uint8_t opMax = 0x29;
+#else
+			const uint8_t opMax = 0x25;
+#endif
+			// unknown opcode: resync by dropping one byte
 			if ((op < 0x01 || op > 0x1A) &&
-			    (op < 0x20 || op > 0x25)) { // resync: drop one byte
+			    (op < 0x20 || op > opMax)) {
 				memmove(buf, buf + 1, --n);
 				continue;
 			}
@@ -984,6 +1147,12 @@ static void panelPump(PanelRx &rx, int (*next)())
 				(op == 0x21) ? (uint8_t)(6 + (n >= 6 ? buf[5] :
 								       0)) :
 					       1;
+#if SERIOUSPUCK
+			if (op == 0x26 || op == 0x29)
+				need = 3;
+			else if (op == 0x28)
+				need = 2;
+#endif
 			if (n < need)
 				break; // wait for more bytes
 			if (s_car == CAR_BLE && panelBleRefuses(op)) {
@@ -1235,6 +1404,25 @@ static void panelPump(PanelRx &rx, int (*next)())
 			} else if (op == 0x24) {
 				fwupAbort();
 				fwupAckPost(FWUP_OK);
+#if SERIOUSPUCK
+				// 0x26 [field][value]: XS setting (saved by xsConfigTask), 0x27: read back, 0x28
+				// [cmd]: BridgeCommand for the RP2040. All three answer with 0xAE.
+			} else if (op == 0x26 || op == 0x27 || op == 0x28) {
+				if (op == 0x26)
+					xsConfigSet(buf[1], buf[2]);
+				if (op == 0x28 && buf[1] == 0x80)
+					spLinkProbe();
+				else if (op == 0x28)
+					spLinkSendCommand(
+						(seriouspuck::BridgeCommand)
+							buf[1]);
+				panelRequest(PANEL_REQ_XS);
+				// 0x29 [since u16]: event log, only over BLE
+			} else if (op == 0x29) {
+				s_xsLogSince =
+					(uint16_t)(buf[1] | (buf[2] << 8));
+				panelRequest(PANEL_REQ_XSLOG);
+#endif
 
 			} else if (op == 0x02) {
 				uint8_t f = buf[1], v = buf[2];

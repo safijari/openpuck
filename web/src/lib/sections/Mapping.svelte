@@ -12,6 +12,7 @@
 		TYPE_DEFS,
 	} from '$lib/protocol/types';
 	import { Tabs } from '@skeletonlabs/skeleton-svelte';
+	import XsMapping from './XsMapping.svelte';
 	import Panel from '$lib/components/Panel.svelte';
 	import Toggle from '$lib/components/Toggle.svelte';
 	import InfoPopover from '$lib/components/InfoPopover.svelte';
@@ -19,15 +20,25 @@
 	import ConfirmDialog, { type ConfirmSpec } from '$lib/components/ConfirmDialog.svelte';
 
 	const status = $derived(device.status);
-	const activeEt = $derived(status ? etypeForMode(status.mode) : -1);
+
+	// Mode 15 has its own mapper and settings table (SeriousPuck XS firmware),
+	// so it gets a tab of its own after the per-type configs.
+	const XS_TAB = TYPE_DEFS.length;
+	const XS_MODE = 15;
+	const activeTab = $derived(
+		!status ? -1 : status.caps.xs && status.mode === XS_MODE ? XS_TAB : etypeForMode(status.mode),
+	);
+	const tabs = $derived([...TYPE_DEFS.map((t) => t.name), ...(status?.caps.xs ? ['Xbox Series'] : [])]);
 
 	// Open the tab matching the current mode on first load, then leave the
 	// user's choice alone -- switching modes mid-edit must not yank the tab.
 	let tab = $state<number | null>(null);
 	$effect(() => {
-		if (tab === null && activeEt >= 0) tab = activeEt;
+		if (tab === null && activeTab >= 0) tab = activeTab;
 	});
-	const current = $derived(tab ?? 0);
+	const xsTab = $derived(tab === XS_TAB && !!status?.caps.xs);
+	const current = $derived(tab === null || tab === XS_TAB ? 0 : tab);
+	const shownTab = $derived(xsTab ? XS_TAB : current);
 
 	const cfg = $derived(status?.types[current]);
 	const def = $derived(TYPE_DEFS[current]);
@@ -69,22 +80,22 @@
 		<InfoPopover title="Button mapping">
 			Separate mappings per emulated controller type — each only offers targets that exist on that controller. The type
 			matching the current mode is marked. Steam &amp; Lizard are native puck modes (Steam does its own remapping) and
-			aren't configured here.
+			aren't configured here. Xbox covers the Xbox 360 and original Xbox modes; Xbox Series has settings of its own.
 		</InfoPopover>
 	{/snippet}
 
-	<Tabs value={String(current)} onValueChange={(e) => (tab = Number(e.value))} class="mb-4">
+	<Tabs value={String(shownTab)} onValueChange={(e) => (tab = Number(e.value))} class="mb-4">
 		<Tabs.List class="flex flex-wrap gap-1.5">
-			{#each TYPE_DEFS as t, et (t.key)}
+			{#each tabs as name, et (name)}
 				<Tabs.Trigger
 					value={String(et)}
 					class="rounded-base flex items-center gap-1.5 border px-3 py-1.5 text-sm font-semibold transition-colors
-						{current === et
+						{shownTab === et
 						? 'border-primary-500 bg-primary-500/15 text-app-strong'
 						: 'border-app-line bg-app-well text-app-muted hover:border-primary-600'}"
 				>
-					{t.name}
-					{#if et === activeEt}
+					{name}
+					{#if et === activeTab}
 						<span class="bg-success-500 size-1.5 shrink-0 rounded-full" title="Matches the current USB mode"></span>
 					{/if}
 				</Tabs.Trigger>
@@ -92,7 +103,9 @@
 		</Tabs.List>
 	</Tabs>
 
-	{#if !cfg}
+	{#if xsTab}
+		<XsMapping />
+	{:else if !cfg}
 		<p class="text-app-muted text-sm">
 			{status ? 'This firmware does not report per-type config.' : 'Connect a puck to configure mappings.'}
 		</p>

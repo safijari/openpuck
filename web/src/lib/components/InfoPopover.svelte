@@ -1,13 +1,16 @@
 <script lang="ts">
 	import InfoIcon from '@lucide/svelte/icons/info';
+	import QuestionIcon from '@lucide/svelte/icons/circle-question-mark';
 	import { Popover, Portal } from '@skeletonlabs/skeleton-svelte';
 	import type { Snippet } from 'svelte';
 
 	interface Props {
 		title?: string;
+		/** Show "?" instead of "i", for a note on one option rather than a whole panel. */
+		question?: boolean;
 		children: Snippet;
 	}
-	let { title, children }: Props = $props();
+	let { title, question = false, children }: Props = $props();
 </script>
 
 <!--
@@ -20,7 +23,7 @@
 		class="text-app-faint hover:text-primary-700-300 inline-flex shrink-0 items-center transition-colors"
 		aria-label={title ? `About ${title}` : 'More information'}
 	>
-		<InfoIcon size={14} />
+		{#if question}<QuestionIcon size={15} />{:else}<InfoIcon size={14} />{/if}
 	</Popover.Trigger>
 	<Portal>
 		<Popover.Positioner class="z-50">

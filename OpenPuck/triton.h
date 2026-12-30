@@ -53,6 +53,10 @@
 // all four back paddles held -> mode-switch chord guard
 #define CHORD_BACK4 (TB_R4 | TB_L4 | TB_R5 | TB_L5)
 
+// capacitive grip sensors
+#define TB_RGRIPT 0x10000000u
+#define TB_LGRIPT 0x20000000u
+
 // analog-trigger fraction (of 0xFF) at which digital ZL/ZR (Switch) etc. trip
 #define SW_TRIG_ON 40
 

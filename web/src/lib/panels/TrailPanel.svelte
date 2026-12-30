@@ -29,7 +29,7 @@
 	{#if !trail.entries.length}
 		<p class="text-app-muted">No events yet.</p>
 	{:else}
-		{#each trail.entries as e (e.t + e.msg)}
+		{#each trail.entries as e, i (i)}
 			<div class="flex gap-2">
 				<span class="text-app-faint tabular-nums shrink-0">{new Date(e.t).toLocaleString()}</span>
 				<span class="break-all whitespace-pre-wrap">{e.msg}</span>

@@ -62,7 +62,22 @@
 #define MODE_PS5_AUTH 13
 // Nintendo Switch 2 Joy-Con 2 (BLE 5.0 L+R + Optical Mouse + 6-axis Gyro)
 #define MODE_SW_JC2 14
+#if SERIOUSPUCK
+// SeriousPuck: wired Xbox One / Series pad (GIP) for a real Xbox console; auth answered by a real controller
+// on the RP2040 USB host bridge (mode_xbone.h, seriouspuck_link.h)
+#define MODE_XBONE 15
+#define MODE_MAX 15
+#else
 #define MODE_MAX 14
+#endif
+
+// Whether the RF link may wake the host when the controller is switched on or
+// Steam is pressed briefly. mode_xbone.cpp has its own rules for a console.
+#if SERIOUSPUCK
+#define WAKE_ON_PRESS(mode) ((mode) != MODE_XBONE)
+#else
+#define WAKE_ON_PRESS(mode) true
+#endif
 
 // The two "game" personalities drop the wake-mouse + WebUSB interfaces so the device is a genuine single-HID PS
 // controller (some PC games -- e.g. Fortnite/UE GameInput -- refuse PS classification when extra interfaces are
@@ -98,6 +113,9 @@ static inline uint8_t etypeForMode(uint8_t m)
 	case MODE_XBOX:
 	// OG Xbox Controller S shares the Xbox layout / button config minus guide button
 	case MODE_XBOX_OG:
+#if SERIOUSPUCK
+	case MODE_XBONE:
+#endif
 		return ET_XBOX;
 	case MODE_SW_HORI:
 	case MODE_SW_PRO:
@@ -140,6 +158,10 @@ extern uint8_t g_chordDpad[4];
 extern bool g_persistMode;
 // one-shot: boot into this mode once then clear (!persistMode + explicit switch)
 extern uint8_t g_bootMode;
+#if SERIOUSPUCK
+// true when this boot's mode came from a one-shot bootMode (an explicit switch, e.g. back4+A -> Steam)
+extern bool g_bootModeExplicit;
+#endif
 
 extern bool g_isMachineInternal;
 
