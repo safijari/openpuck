@@ -65,6 +65,8 @@ export class BleTransport implements PuckTransport {
 	private writing: Promise<void> = Promise.resolve();
 	/** Bumped by close() so a reconnect loop from an older session stops. */
 	private session = 0;
+	/** Why the last connect() failed; '' when it worked or the picker was dismissed. */
+	problem = '';
 
 	constructor(events: TransportEvents, log: TransportLogger) {
 		this.events = events;
@@ -82,12 +84,20 @@ export class BleTransport implements PuckTransport {
 			return false;
 		}
 		this.close();
+		this.problem = '';
 		let d: BTDevice;
 		try {
 			d = await navigator.bluetooth!.requestDevice({ filters: [{ services: [BLE_SERVICE] }] });
 		} catch (e) {
 			// Dismissing the picker rejects too; that is not worth an error line.
-			if ((e as Error).name !== 'NotFoundError') this.log.error(`bluetooth: ${(e as Error).message}`);
+			// The name alone does not tell: a browser with Web Bluetooth switched
+			// off, as Brave ships it, rejects with NotFoundError as well.
+			const { name, message } = e as Error;
+			if (name === 'NotFoundError' && /cancel/i.test(message)) return false;
+			this.problem = /disabled/i.test(message)
+				? 'This browser has Web Bluetooth switched off. In Brave turn on “Web Bluetooth API” in brave://flags; on Linux every browser also needs “Experimental Web Platform features”. The XS firmware tab lists the addresses.'
+				: message;
+			this.log.error(`bluetooth: ${message}`);
 			return false;
 		}
 		this.dev = d;
@@ -134,6 +144,7 @@ export class BleTransport implements PuckTransport {
 			this.rx = rx;
 			this.writing = Promise.resolve();
 		} catch (e) {
+			this.problem = `Connection failed: ${(e as Error).message}`;
 			this.log.error(`bluetooth connect failed: ${(e as Error).message}`);
 			this.unlink();
 			return false;

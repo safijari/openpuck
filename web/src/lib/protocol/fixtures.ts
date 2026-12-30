@@ -119,6 +119,30 @@ export function buildBlob(spec: BlobSpec = LIVE_V17): Uint8Array {
 }
 
 /** A few representative bindings, for developing the editor without hardware. */
+/** The 0xAE payload of an XS puck on a console: 58 settings, profile 2 of 4. */
+export function buildXsReply(): Uint8Array {
+	const values = [
+		0, 0, 10, 70, 20, 70, 0, 2, 0, 7, 0, 1, 0, 0, 0, 1, 25, 1, 100, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 100, 8, 100, 0,
+		100, 0, 100, 1, 0, 94, 153, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0,
+	];
+	const d = 2 + values.length;
+	const p = new Uint8Array(d + 68);
+	p.set([2, values.length, ...values]);
+	p.set([1, 3, 0x5e, 0x04, 0x12, 0x0b], d); // bridge alive, 045E:0B12 ready
+	p.set([1, 3, 200, 0], d + 46); // configured, authenticated
+	p.set([1, 4], d + 50);
+	p.set([1, 0, 0, 0, 0, 0xa0, 0x32, 0x6a], d + 52); // an nRF build to update, an RP2040 that does not say
+	return p;
+}
+
+/** A puck running the SeriousPuck XS firmware in mode 15, with every capability present. */
+export function buildXsBlob(): Uint8Array {
+	const p = new Uint8Array(201);
+	p.set(buildBlob({ ...LIVE_V17, protocol: 25, mode: 15 }));
+	p[200] = 0x58;
+	return p;
+}
+
 export const FIXTURE_LIZARD: LizardBinding[] = [
 	// Ctrl+C on A.
 	{ outType: LZO.KBD, od: [0x01, 0x06, 0, 0, 0, 0, 0], trig: 0x1, hold: 0 },

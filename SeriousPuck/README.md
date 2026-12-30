@@ -89,6 +89,26 @@ two hosts would be joined.
 
 ## Flashing and first start
 
+The panel's **Firmware** tab (Mapping, Xbox Series; `#flash`) writes both images from Chrome, Edge or Brave on a computer: the nRF52840
+over the bootloader's serial port, the RP2040 over PICOBOOT. The board has to be in its bootloader (RST
+twice, or B held while plugging in). On Linux the RP2040 needs a udev rule once:
+
+```sh
+echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0003", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/60-rp2040-boot.rules
+sudo udevadm control --reload
+sudo udevadm trigger --action=add --subsystem-match=usb --attr-match=idVendor=2e8a
+```
+
+Flashing and USB need no browser flags. Connecting over Bluetooth does in some browsers:
+
+| Browser | Flag to enable |
+| --- | --- |
+| Brave, every system and Android | `brave://flags/#brave-web-bluetooth-api` |
+| Brave, Chrome, Edge on Linux | `chrome://flags/#enable-experimental-web-platform-features` (`brave://`, `edge://`) |
+| Chrome, Edge on Windows, macOS, Android | none |
+
+`make xs-publish` builds the images the page offers. By hand:
+
 1. **nRF52840**: plug it in alone, double-click RST, open `INFO_UF2.TXT` on the drive: S140 7.3.0
    (usual) -> `seriouspuck-nrf52840-xiao.uf2`, S140 6.1.1 -> the `-sd6` file. Copy it to the drive.
 2. **RP2040**: nRF unplugged; hold B (BOOT), plug the RP2040's USB-C into the PC, release, copy
@@ -115,7 +135,9 @@ The Steam Controller and the real pad are combined (buttons OR-ed, sticks added,
 **Steam Controller**: sticks, ABXY, bumpers, analog triggers, D-pad, stick clicks, Menu / View, Steam
 = Xbox button, touching a trackpad moves that side's stick. Gyro aim on the right stick, by default
 while LT is pressed (yaw, full stick at 360 deg/s, curve 70 %, dead-zone offset 20 %, smoothing
-70 %). Paddles are unbound by default. All of it is set in the panel.
+70 %). The mouse-like
+trackpad is the trackpad mouse of the other modes with the camera for a cursor: same formula, same
+**Sensitivity** (lower = faster) and **Glide / friction**, set per profile. Paddles are unbound by default. All of it is set in the panel.
 
 Lay the controller still for a second after it connects: the gyro finds its zero point first.
 
@@ -140,6 +162,7 @@ Little endian throughout. Bad frames are dropped and counted (shown in the panel
 | 17 | `GipFromPad` | RP2040 -> nRF | 1..64 bytes, raw GIP packet from the pad: auth answers and ACKs, input `0x20`, Guide `0x07` |
 | 18 | `HostStatus` | RP2040 -> nRF | `flags:u8, vid:u16, pid:u16, link_revision:u8`; flags: 0 pad mounted, 1 pad started. On change, every second, after `Hello`. Bridges older than `link_revision` send the first 5 bytes (read as revision 0) |
 | 21 | `Command` | nRF -> RP2040 | `u8`: 1 Hello, 2 reboot to USB bootloader, 3 restart the pad start-up |
+| 22 | `BridgeBuild` | RP2040 -> nRF | `id:u32, time:u32`, the image's build stamp. After every `HostStatus`. |
 
 Types 1..3 belonged to the earlier GP2040-CE prototype and 19..20 carried keyboard and mouse
 reports up to link revision 1; all are rejected. `kLinkRevision` (`protocol.hpp`) is raised whenever the meaning of a frame changes; the panel compares the bridge's

@@ -65,7 +65,7 @@ UF2_OUTPUT_DIR ?= build/openpuck
 FLASH_PORT := $(filter-out format format-check check build build-raytac \
 	package-raytac flash-raytac deploy-raytac provision-raytac-softdevice \
 	build-recovery reversepuck reversepuck-flash reversepuck-deploy flash deploy \
-	xs xs-nrf xs-bridge xs-test,$(MAKECMDGOALS))
+	xs xs-nrf xs-bridge xs-test xs-publish,$(MAKECMDGOALS))
 UPLOAD = arduino-cli upload -b $(FQBN) -p "$(FLASH_PORT)" OpenPuck
 
 # ReversePuck (controller dongle, 28DE:1302) build flags. It has ONE HID interface (core default 2 is fine),
@@ -77,7 +77,7 @@ RP_UPLOAD = arduino-cli upload -b $(FQBN) -p "$(FLASH_PORT)" ReversePuckFirmware
 .PHONY: format format-check check build build-raytac uf2 package-raytac \
 	flash-raytac deploy-raytac provision-raytac-softdevice build-recovery \
 	reversepuck reversepuck-flash reversepuck-deploy flash deploy version-stamp \
-	xs xs-nrf xs-bridge xs-test
+	xs xs-nrf xs-bridge xs-test xs-publish
 
 ## Refresh OpenPuck/git_version.h when its hash no longer matches HEAD (or it is missing),
 ## so local compiles cannot silently bake in a stale provenance stamp. Guarded, never
@@ -184,7 +184,9 @@ xs-nrf:
 		--build-property "compiler.cpp.extra_flags=-std=gnu++17" \
 		--build-property "compiler.c.elf.extra_flags=$(OPENPUCK_LINK_FLAGS)" \
 		$(_XS_LD) OpenPuck
-	./gen_uf2.sh build/cache/xs-nrf$(XS_SD)/out/OpenPuck.ino.hex $(XS_OUT)/$(_XS_NAME).uf2
+	./gen_uf2.sh build/cache/xs-nrf$(XS_SD)/out/OpenPuck.ino.hex build/cache/$(_XS_NAME).uf2
+	./tools/xs-stamp.py stamp build/cache/$(_XS_NAME).uf2 $(XS_OUT)/$(_XS_NAME).uf2 \
+		--source "sd$(XS_SD) $(XS_UART)" OpenPuck SeriousPuck/nrf52840_s140_v7.ld
 
 ## XIAO RP2040 image (pico-sdk USB host bridge).
 xs-bridge:
@@ -192,7 +194,12 @@ xs-bridge:
 	cmake -S SeriousPuck/bridge -B build/cache/xs-bridge -DCMAKE_BUILD_TYPE=Release \
 		-DPICO_SDK_PATH=$(PICO_SDK_PATH) -DSP_UART_D2D3=$(_XS_D2D3)
 	cmake --build build/cache/xs-bridge --parallel
-	cp build/cache/xs-bridge/seriouspuck_bridge.uf2 $(XS_OUT)/seriouspuck-rp2040-bridge.uf2
+	./tools/xs-stamp.py stamp build/cache/xs-bridge/seriouspuck_bridge.uf2 \
+		$(XS_OUT)/seriouspuck-rp2040-bridge.uf2
+
+## Build both images and put them on the panel's "XS firmware" page (then: npm --prefix web run build).
+xs-publish: xs
+	./tools/publish-xs.sh
 
 ## Host unit tests of the SeriousPuck code (no SDK or hardware).
 xs-test:

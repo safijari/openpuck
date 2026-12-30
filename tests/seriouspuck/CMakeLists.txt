@@ -7,6 +7,7 @@ enable_testing()
 
 set(SP_SRC ${CMAKE_CURRENT_LIST_DIR}/../../OpenPuck/src)
 add_library(seriouspuck_core STATIC
+    ${SP_SRC}/seriouspuck/build_stamp.cpp
     ${SP_SRC}/seriouspuck/protocol.cpp
     ${SP_SRC}/seriouspuck/mapper.cpp
     ${SP_SRC}/seriouspuck/xgip_protocol.cpp

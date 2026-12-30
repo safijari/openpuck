@@ -80,6 +80,8 @@ export function sectionsFor(link: { isDongle: boolean; hideUsbOnly: boolean }): 
 function sectionFromHash(): SectionId {
 	if (typeof location === 'undefined') return 'overview';
 	const h = location.hash.replace(/^#/, '');
+	// XS firmware lives among the Xbox Series settings; App opens that tab.
+	if (h === 'flash') return 'mapping';
 	return SECTION_IDS.has(h) ? (h as SectionId) : 'overview';
 }
 

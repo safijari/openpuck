@@ -27,8 +27,8 @@ void test_defaults_match_previous_gyro()
 	CHECK_EQ(XsSettings::defaults().v[XsPadHaptics], 1);
 	CHECK_EQ(XsSettings::defaults().v[XsLedBright], 0);
 	CHECK_EQ(XsSettings::defaults().v[XsSteamRumble], 1);
-	CHECK_EQ(XsSettings::defaults().v[XsPadMouseSpeed], 100);
-	CHECK(m.pad_mouse_full_mm_s == 150.0f);
+	CHECK(m.pad_mouse_div == 64.0f);
+	CHECK(m.pad_mouse_friction > 0.93f && m.pad_mouse_friction < 0.95f);
 	CHECK(m.pad_mouse_deadzone_offset > 0.19f &&
 	      m.pad_mouse_deadzone_offset < 0.21f);
 }
@@ -51,6 +51,33 @@ void test_set_clamps_and_rejects()
 	CHECK_EQ(s.v[XsGyroCurve], 200);
 	CHECK_EQ(s.v[XsRumbleToPad], 1);
 	CHECK_EQ(s.v[XsPaddleR5], ActRT);
+}
+
+void test_new_fields_default_to_no_change()
+{
+	const MapperConfig m = XsSettings::defaults().mapper();
+	CHECK_EQ(m.left_pad_click | m.right_pad_click, 0u);
+	CHECK(!m.left_pad_zones);
+	CHECK_EQ(m.gyro_button, 0u);
+	CHECK(m.left_stick.curve == 1.0f && m.right_stick.deadzone == 0.0f);
+	CHECK_EQ(m.left_trigger.start, 0);
+	CHECK_EQ(m.left_trigger.full, 0xffff);
+	CHECK(m.profile_chord);
+	CHECK_EQ(XsSettings::defaults().v[XsBattery], 0);
+
+	XsSettings s = XsSettings::defaults();
+	s.set(XsGyroButton, 99);
+	CHECK_EQ(s.mapper().gyro_button, (uint32_t)RPadClick);
+	for (uint32_t to : m.remap)
+		CHECK_EQ(to, 0u);
+	s.set(XsRemapFirst + RemapLT, ActShare);
+	s.set(XsRemapFirst + RemapRT, 200);
+	CHECK_EQ(s.mapper().remap[RemapLT], (uint32_t)XboxShare);
+	CHECK_EQ(s.mapper().remap[RemapRT], kRemapNothing);
+	s.set(XsZoneLeft, ActRT);
+	CHECK_EQ(s.mapper().left_pad_zone[3], (uint32_t)XboxRT);
+	s.set(XsRightTriggerFull, 0);
+	CHECK_EQ(s.v[XsRightTriggerFull], 5);
 }
 
 void test_rebinding()
@@ -86,6 +113,7 @@ int main()
 {
 	test_defaults_match_previous_gyro();
 	test_set_clamps_and_rejects();
+	test_new_fields_default_to_no_change();
 	test_rebinding();
 	return test_result("xs_settings_test");
 }

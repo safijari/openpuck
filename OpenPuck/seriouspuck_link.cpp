@@ -56,6 +56,7 @@ static uint16_t s_txSeq = 0;
 static sp::Decoder s_decoder;
 static SpLinkHandler s_handler = nullptr;
 static sp::HostStatus s_host{};
+static sp::BuildStamp s_bridgeBuild{};
 static unsigned long s_lastHeardMs = 0;
 static bool s_heard = false;
 static uint32_t s_overruns = 0;
@@ -185,6 +186,8 @@ static void handle(const sp::Packet &p)
 	s_heard = true;
 	if (p.type == sp::MessageType::HostStatus)
 		s_host = p.host;
+	else if (p.type == sp::MessageType::BridgeBuild)
+		s_bridgeBuild = p.build;
 	if (s_handler)
 		s_handler(p);
 }
@@ -221,6 +224,7 @@ static void rxPump()
 	if (s_heard && millis() - s_lastHeardMs > kBridgeTimeoutMs) {
 		s_heard = false;
 		s_host = sp::HostStatus{};
+		s_bridgeBuild = sp::BuildStamp{};
 	}
 }
 
@@ -325,6 +329,11 @@ bool spLinkSendCommand(sp::BridgeCommand command)
 const sp::HostStatus &spLinkHostStatus()
 {
 	return s_host;
+}
+
+const sp::BuildStamp &spLinkBridgeBuild()
+{
+	return s_bridgeBuild;
 }
 
 bool spLinkBridgeAlive()

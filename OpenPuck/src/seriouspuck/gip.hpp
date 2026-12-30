@@ -76,6 +76,12 @@ struct GipRumble {
 	uint8_t left_trigger = 0, right_trigger = 0, left = 0, right = 0;
 };
 
+// First byte of the status message (0x03) for a controller that is on:
+// bits 0-1 battery level, 2-3 battery type, 4-5 charging, 7 connected.
+constexpr uint8_t kStatusNoBattery = 0x80;
+// percent 0 = unknown; cells = plain batteries instead of a rechargeable pack
+uint8_t gip_status(uint8_t percent, bool charging, bool cells = false);
+
 class GipDevice {
     public:
 	// The console opened the controller interface (after a USB reset / configuration).
@@ -87,6 +93,11 @@ class GipDevice {
 	void on_pad_packet(const uint8_t *data, uint16_t len);
 	// Whether the real controller is started and can answer authentication.
 	void set_pad_ready(bool ready);
+	// Sent with the next keep-alive, or at once when it changed.
+	void set_status(uint8_t status)
+	{
+		status_ = status;
+	}
 
 	// Advances announce / descriptor / auth. Call every loop.
 	void tick(uint32_t now_ms);
@@ -181,6 +192,7 @@ class GipDevice {
 	uint32_t keep_alive_ms_ = 0;
 	// System messages (keep-alive, Guide) share one counter.
 	uint8_t system_sequence_ = 1;
+	uint8_t status_ = kStatusNoBattery, status_sent_ = kStatusNoBattery;
 	bool guide_pressed_ = false; // as last sent
 	bool guide_wait_release_ = false;
 	bool guide_unacked_ = false;
@@ -269,6 +281,11 @@ class PadRestart {
 	{
 		wanted_ = true;
 	}
+	// Standby: reset it now, so that it is ready by the time the console is back.
+	void console_gone()
+	{
+		wanted_ = true;
+	}
 	// Returns whether this is the first packet since the last reset.
 	bool auth_relayed()
 	{
@@ -287,6 +304,28 @@ class PadRestart {
 	bool used_ = true;
 	bool waiting_ = false;
 	uint32_t reset_ms_ = 0;
+};
+
+// Decides when the real controller's light is off: while the console is. Only the
+// light, because a controller whose USB port is suspended switches off for good
+// and then takes a press of its own Guide button to start.
+class PadLight {
+    public:
+	void
+	power_off(uint32_t now_ms); // the console said it is going to standby
+	void waking(uint32_t now_ms); // we are starting the console
+	void console_packet(uint32_t now_ms);
+	void opened();
+	// Call every loop: whether the light should be off.
+	bool dark(uint32_t now_ms, bool suspended);
+
+    private:
+	bool off_ = false;
+	uint32_t off_ms_ = 0;
+	bool gone_ = false;
+	uint32_t gone_ms_ = 0;
+	bool waking_ = false;
+	uint32_t waking_ms_ = 0;
 };
 
 // Notices a console that lost its session with us without enumerating the device
@@ -329,6 +368,10 @@ class SessionGuard {
 
 // GIP power mode command (0x05) "reset", mode 7 as Linux xone names it.
 constexpr uint8_t kPadReset[] = { 0x05, 0x20, 0x01, 0x01, 0x07 };
+
+// GIP LED command (0x0A): mode 0 = off, 1 = on, and the brightness.
+constexpr uint8_t kPadLightOff[] = { 0x0A, 0x20, 0x01, 0x03, 0x00, 0x00, 0x00 };
+constexpr uint8_t kPadLightOn[] = { 0x0A, 0x20, 0x01, 0x03, 0x00, 0x01, 0x14 };
 
 // Reads a controller's input report (GIP_INPUT_REPORT) into `out`; Guide is not part of it.
 // Returns false for any other packet.

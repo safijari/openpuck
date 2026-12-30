@@ -116,6 +116,9 @@ void send_status(uint32_t now)
 	p.type = MessageType::HostStatus;
 	p.host = s;
 	send(p);
+	p.type = MessageType::BridgeBuild;
+	p.build = build_stamp();
+	send(p);
 	last_status = s;
 	status_sent_ms = now;
 	status_now = false;

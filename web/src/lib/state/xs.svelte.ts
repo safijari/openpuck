@@ -11,6 +11,7 @@ import {
 	XS_CMD,
 	XS_OP,
 	XS_RESTORE_DEFAULTS,
+	XS_SELECT_PROFILE,
 	XS_VERSION,
 	gyroConfig,
 	parseXsReply,
@@ -20,11 +21,16 @@ import {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+export type XsGroup = 'buttons' | 'pads' | 'sticks' | 'gyro' | 'behaviour' | 'bridge' | 'firmware';
+
 class XsState {
 	reply = $state<XsReply | null>(null);
 	/** Local copy of the settings, edited live by the sliders before they are saved. */
 	values = $state<number[] | null>(null);
 	busy = $state(false);
+
+	/** The settings group a phone shows; wider screens show them all. */
+	group = $state<XsGroup>('buttons');
 
 	testing = $state(false);
 	/** Bumped on every tester sample so the canvases redraw. */
@@ -59,8 +65,22 @@ class XsState {
 		if (this.testing && r.gyro && this.values && this.sim.push(r.gyro, gyroConfig(this.values))) this.tick++;
 	}
 
+	/** Shows a canned reply; edits then change only the local copy. */
+	loadFixture(reply: Uint8Array) {
+		this.apply(reply);
+	}
+
+	private demoSet(field: number, value: number) {
+		if (field === XS_SELECT_PROFILE && this.reply?.profile) this.reply.profile.active = value;
+		else if (this.values && field < this.values.length) this.values[field] = value;
+	}
+
 	private async exchange(bytes: number[]) {
 		if (!this.capable) return;
+		if (device.demo) {
+			if (bytes[0] === XS_OP.set) this.demoSet(bytes[1], bytes[2]);
+			return;
+		}
 		for (let i = 0; i < 100 && (this.busy || device.anyBusy) && device.connected; i++) await sleep(10);
 		if (this.busy || device.anyBusy) return;
 		this.busy = true;
@@ -109,6 +129,10 @@ class XsState {
 
 	restoreDefaults() {
 		return this.exchange([XS_OP.set, XS_RESTORE_DEFAULTS, 0]);
+	}
+
+	selectProfile(profile: number) {
+		return this.exchange([XS_OP.set, XS_SELECT_PROFILE, profile]);
 	}
 
 	command(cmd: number) {

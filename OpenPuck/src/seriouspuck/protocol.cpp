@@ -151,6 +151,12 @@ bool read_packet(const uint8_t *data, std::size_t n, Packet &p)
 								       0;
 	} else if (type == MessageType::Command && len == kCommandPayloadSize) {
 		p.command = static_cast<BridgeCommand>(r.u8());
+	} else if (type == MessageType::BridgeBuild &&
+		   len == kBridgeBuildPayloadSize) {
+		p.build.id = r.u16();
+		p.build.id |= static_cast<uint32_t>(r.u16()) << 16;
+		p.build.time = r.u16();
+		p.build.time |= static_cast<uint32_t>(r.u16()) << 16;
 	} else {
 		return false;
 	}
@@ -188,6 +194,12 @@ std::size_t encode(const Packet &p, uint8_t *out, std::size_t cap)
 		break;
 	case MessageType::Command:
 		w.u8(static_cast<uint8_t>(p.command));
+		break;
+	case MessageType::BridgeBuild:
+		w.u16(static_cast<uint16_t>(p.build.id));
+		w.u16(static_cast<uint16_t>(p.build.id >> 16));
+		w.u16(static_cast<uint16_t>(p.build.time));
+		w.u16(static_cast<uint16_t>(p.build.time >> 16));
 		break;
 	default:
 		return 0;
@@ -241,7 +253,8 @@ bool Decoder::push(uint8_t byte, Packet &packet)
 	if (have_sequence_) {
 		const auto gap =
 			static_cast<uint16_t>(packet.sequence - last_sequence_);
-		if (gap > 1)
+		// A step backwards is a sender that restarted.
+		if (gap > 1 && gap < 0x8000)
 			lost_frames_ += gap - 1;
 	}
 	have_sequence_ = true;

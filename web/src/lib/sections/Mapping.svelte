@@ -275,16 +275,4 @@
 	{/if}
 </Panel>
 
-{#if xsTab}
-	<div class="mt-4">
-		{#await import('./XboxSeries.svelte')}
-			<p class="text-app-muted p-6 text-sm">Loading…</p>
-		{:then mod}
-			<mod.default />
-		{:catch err}
-			<p class="text-error-700-300 p-6 text-sm">Could not load these settings: {err.message}</p>
-		{/await}
-	</div>
-{/if}
-
 <ConfirmDialog spec={confirming} onCancel={() => (confirming = null)} />

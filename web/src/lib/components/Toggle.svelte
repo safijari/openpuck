@@ -7,8 +7,10 @@
 		/** Visible label; also names the control for assistive tech. */
 		label: string;
 		onChange: (next: boolean) => void;
+		/** The switch at the end of the row, in line with selects. */
+		end?: boolean;
 	}
-	let { checked, disabled = false, label, onChange }: Props = $props();
+	let { checked, disabled = false, label, onChange, end = false }: Props = $props();
 </script>
 
 <!--
@@ -23,7 +25,9 @@
 	{checked}
 	{disabled}
 	onCheckedChange={(e) => onChange(e.checked)}
-	class="flex items-center gap-2.5 {disabled ? 'opacity-50' : 'cursor-pointer'}"
+	class="flex items-center gap-2.5 {end ? 'min-h-9 w-full flex-row-reverse justify-between' : ''} {disabled
+		? 'opacity-50'
+		: 'cursor-pointer'}"
 >
 	<Switch.Control
 		class="border-app-line bg-app-well data-[state=checked]:bg-success-500 data-[state=checked]:border-success-500

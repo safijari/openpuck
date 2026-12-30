@@ -148,6 +148,9 @@ void test_lost_frame_counter()
 	p.sequence = 4; // 1, 2, 3 lost
 	CHECK(feed(d, encode_vec(p), q));
 	CHECK_EQ(d.lost_frames(), 3u);
+	p.sequence = 0; // the other board restarted
+	CHECK(feed(d, encode_vec(p), q));
+	CHECK_EQ(d.lost_frames(), 3u);
 }
 
 void test_wire_layout()
@@ -225,6 +228,15 @@ void test_bridge_messages()
 	CHECK_EQ(out.host.pad_vid, 0x045e);
 	CHECK_EQ(out.host.pad_pid, 0x0b12);
 	CHECK_EQ(out.host.link_revision, kLinkRevision);
+
+	Packet b;
+	b.type = MessageType::BridgeBuild;
+	b.build.id = 0x89abcdef;
+	b.build.time = 0x6a01c203;
+	CHECK(feed(d, encode_vec(b), out));
+	CHECK(out.type == MessageType::BridgeBuild);
+	CHECK_EQ(out.build.id, 0x89abcdefu);
+	CHECK_EQ(out.build.time, 0x6a01c203u);
 
 	Packet c;
 	c.type = MessageType::Command;

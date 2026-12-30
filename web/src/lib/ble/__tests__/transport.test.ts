@@ -135,6 +135,21 @@ describe('BleTransport', () => {
 		expect(opened).toEqual(['OpenPuck 1A2B']);
 	});
 
+	it('says why when the browser refuses, but not when the picker is dismissed', async () => {
+		const refuse = (message: string) =>
+			vi.stubGlobal('navigator', {
+				bluetooth: { requestDevice: () => Promise.reject(new DOMException(message, 'NotFoundError')) },
+			});
+		refuse('User cancelled the requestDevice() chooser.');
+		expect(await t.connect()).toBe(false);
+		expect(t.problem).toBe('');
+		expect(errors).toEqual([]);
+		refuse('Web Bluetooth API globally disabled.');
+		expect(await t.connect()).toBe(false);
+		expect(t.problem).toContain('switched off');
+		expect(errors).toHaveLength(1);
+	});
+
 	it('reassembles a status blob delivered 20 bytes at a time', async () => {
 		const frame = blobFrame();
 		puck.onCommand = (c) => (c[0] === 0x01 ? frame : null);

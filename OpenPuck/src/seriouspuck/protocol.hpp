@@ -1,5 +1,7 @@
 #pragma once
 
+#include "build_stamp.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -10,7 +12,7 @@ namespace seriouspuck
 constexpr uint8_t kVersion = 1;
 // Bridge firmware compatibility level, reported in HostStatus. Raise it whenever the meaning of a
 // frame changes, so the panel can flag an nRF and an RP2040 built from incompatible sources.
-constexpr uint8_t kLinkRevision = 2;
+constexpr uint8_t kLinkRevision = 3;
 constexpr uint32_t kDefaultBaud = 1000000;
 constexpr std::size_t kHeaderSize = 6;
 constexpr std::size_t kCrcSize = 2;
@@ -19,6 +21,7 @@ constexpr std::size_t kMaxGipSize = 64; // one USB full-speed interrupt packet
 constexpr std::size_t kHostStatusPayloadSize = 6;
 constexpr std::size_t kHostStatusPayloadSizeV0 = 5;
 constexpr std::size_t kCommandPayloadSize = 1;
+constexpr std::size_t kBridgeBuildPayloadSize = 8;
 // Largest raw (decoded) frame: header + largest payload (a GIP packet) + CRC.
 constexpr std::size_t kMaxRawFrame = kHeaderSize + kMaxGipSize + kCrcSize;
 // Largest encoded frame: COBS overhead (1 byte per 254) + terminator.
@@ -33,6 +36,9 @@ enum class MessageType : uint8_t {
 	GipFromPad = 17,
 	HostStatus = 18, // RP2040 -> nRF: what is plugged into the USB host
 	Command = 21, // nRF -> RP2040: BridgeCommand
+	// RP2040 -> nRF: BuildStamp, a message of its own because an older nRF
+	// refuses a longer HostStatus
+	BridgeBuild = 22,
 };
 
 // Steam Controller button bits of Input (mapper input, not sent over the UART).
@@ -80,6 +86,7 @@ enum class BridgeCommand : uint8_t {
 	// reboot the RP2040 into its USB bootloader (firmware update)
 	RebootBootsel = 2,
 	ResetPad = 3, // re-run the controller start-up (announce / power on)
+	// 4 and 5 are taken: some revision 3 bridges suspend the port on 4
 };
 
 struct Gip {
@@ -111,6 +118,7 @@ struct Packet {
 	uint16_t sequence = 0;
 	Gip gip{};
 	HostStatus host{};
+	BuildStamp build{};
 	BridgeCommand command = BridgeCommand::Hello;
 };
 

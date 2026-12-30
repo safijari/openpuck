@@ -1,12 +1,19 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
 	import { device } from '$lib/state/device.svelte';
-	import { xs } from '$lib/state/xs.svelte';
+	import { xs, type XsGroup } from '$lib/state/xs.svelte';
 	import { XS_CMD, shapeGyro } from '$lib/protocol/xs';
 	import Panel from '$lib/components/Panel.svelte';
 	import Stat from '$lib/components/Stat.svelte';
 	import InfoPopover from '$lib/components/InfoPopover.svelte';
 	import ConfirmDialog, { type ConfirmSpec } from '$lib/components/ConfirmDialog.svelte';
+
+	interface Props {
+		/** The settings group on screen. */
+		show: XsGroup;
+		gyroOn: boolean;
+	}
+	let { show, gyroOn }: Props = $props();
 
 	let confirming = $state<ConfirmSpec | null>(null);
 
@@ -52,6 +59,9 @@
 		return () => clearInterval(id);
 	});
 	onDestroy(() => xs.stopTest());
+	$effect(() => {
+		if (show !== 'gyro' || !gyroOn) xs.stopTest();
+	});
 
 	// ---- gyro tester drawing ----
 	let lookSpeed = $state(240);
@@ -215,101 +225,99 @@
 {#if !capable}
 	<p class="text-app-muted p-6 text-sm">This puck is not running the SeriousPuck XS firmware.</p>
 {:else}
-	<div class="grid gap-4 autofit-[380px]">
-		<Panel title="Bridge" class="col-span-full">
-			{#snippet info()}
-				<InfoPopover title="SeriousPuck XS bridge">
-					Settings of mode 15, saved on the puck. That mode has no WebUSB: edit them over USB in Steam mode, or over
-					Bluetooth while the puck is plugged into the console, where a change applies at once. Bridge commands stay
-					USB-only because the Bluetooth link has no authentication.
-				</InfoPopover>
-			{/snippet}
-			{#snippet actions()}
-				<button type="button" class="btn preset-tonal-surface btn-sm" disabled={xs.busy} onclick={() => xs.load(true)}>
-					Refresh
+	<Panel title="Bridge" class={show === 'bridge' ? '' : 'hidden'}>
+		{#snippet info()}
+			<InfoPopover title="SeriousPuck XS bridge">
+				Settings of mode 15, saved on the puck. That mode has no WebUSB: edit them over USB in Steam mode, or over
+				Bluetooth while the puck is plugged into the console, where a change applies at once. Bridge commands stay
+				USB-only because the Bluetooth link has no authentication.
+			</InfoPopover>
+		{/snippet}
+		{#snippet actions()}
+			<button type="button" class="btn preset-tonal-surface btn-sm" disabled={xs.busy} onclick={() => xs.load(true)}>
+				Refresh
+			</button>
+		{/snippet}
+		<div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+			<Stat label="RP2040 bridge" value={bridgeText} tone={!r ? 'none' : r.bridgeAlive ? 'up' : 'down'} />
+			<Stat label="Xbox controller" value={padText} />
+			{#if r?.console}
+				<Stat label="Console" value={consoleText} tone={r.console.authDone ? 'up' : 'warn'} />
+			{/if}
+			<Stat label="UART bad / lost" value={r?.uart ? `${r.badFrames} / ${r.uart.lost}` : r?.badFrames} />
+		</div>
+		{#if r?.uart}
+			<p class="text-app-muted mt-3 text-xs tabular-nums">
+				{#if r.probe}Wire test: {r.probe} ·{/if}
+				{r.uart.rxBytes} bytes received · {r.uart.lineErrors} line errors{r.uart.errorNames.length
+					? ` (${r.uart.errorNames.join(', ')})`
+					: ''} · {r.uart.decoderBad} bad frames · {r.uart.ringOverruns} ring overruns
+			</p>
+		{/if}
+		{#if !device.hideUsbOnly}
+			<div class="mt-3 flex flex-wrap gap-2">
+				<button type="button" class="btn preset-tonal-surface btn-sm" onclick={() => xs.command(XS_CMD.restartPad)}>
+					Restart controller
 				</button>
-			{/snippet}
-			<div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
-				<Stat label="RP2040 bridge" value={bridgeText} tone={!r ? 'none' : r.bridgeAlive ? 'up' : 'down'} />
-				<Stat label="Xbox controller" value={padText} />
-				{#if r?.console}
-					<Stat label="Console" value={consoleText} tone={r.console.authDone ? 'up' : 'warn'} />
-				{/if}
-				<Stat label="UART bad / lost" value={r?.uart ? `${r.badFrames} / ${r.uart.lost}` : r?.badFrames} />
-			</div>
-			{#if r?.uart}
-				<p class="text-app-muted mt-3 text-xs tabular-nums">
-					{#if r.probe}Wire test: {r.probe} ·{/if}
-					{r.uart.rxBytes} bytes received · {r.uart.lineErrors} line errors{r.uart.errorNames.length
-						? ` (${r.uart.errorNames.join(', ')})`
-						: ''} · {r.uart.decoderBad} bad frames · {r.uart.ringOverruns} ring overruns
-				</p>
-			{/if}
-			{#if !device.hideUsbOnly}
-				<div class="mt-3 flex flex-wrap gap-2">
-					<button type="button" class="btn preset-tonal-surface btn-sm" onclick={() => xs.command(XS_CMD.restartPad)}>
-						Restart controller
-					</button>
-					<button type="button" class="btn preset-tonal-surface btn-sm" onclick={() => xs.command(XS_CMD.probe)}>
-						Test RX wire
-					</button>
-					<button
-						type="button"
-						class="btn preset-tonal-warning btn-sm"
-						onclick={() =>
-							(confirming = {
-								title: 'RP2040 → bootloader',
-								body: [
-									'Reboots the bridge into its USB drive (RPI-RP2) so a new seriouspuck-rp2040-bridge.uf2 can be copied onto it.',
-									"Unplug the nRF52840 and plug the RP2040's USB-C into the PC first: the two USB ports must not be powered at the same time.",
-								],
-								confirmLabel: 'Reboot bridge',
-								onConfirm: () => xs.command(XS_CMD.bootsel),
-							})}
-					>
-						RP2040 → bootloader
-					</button>
-				</div>
-			{/if}
-		</Panel>
-
-		<Panel title="Gyro tester" class="col-span-full" disabled={!v || !r?.gyro}>
-			{#snippet info()}
-				<InfoPopover title="Gyro tester">
-					Replays mode 15's gyro mapping on the live controller with the settings above (sliders apply while dragging).
-					Lay the controller still for a second first so it finds its zero point. The camera view turns at Game look
-					speed at full stick — set it close to your game's camera speed; it is only for this preview.
-				</InfoPopover>
-			{/snippet}
-			{#snippet actions()}
+				<button type="button" class="btn preset-tonal-surface btn-sm" onclick={() => xs.command(XS_CMD.probe)}>
+					Test RX wire
+				</button>
 				<button
 					type="button"
-					class="btn btn-sm {xs.testing ? 'preset-filled-warning-500' : 'preset-filled-primary-500'}"
-					onclick={() => (xs.testing ? xs.stopTest() : xs.startTest())}
+					class="btn preset-tonal-warning btn-sm"
+					onclick={() =>
+						(confirming = {
+							title: 'RP2040 → bootloader',
+							body: [
+								'Reboots the bridge into its USB drive (RPI-RP2) so a new seriouspuck-rp2040-bridge.uf2 can be copied onto it.',
+								"Unplug the nRF52840 and plug the RP2040's USB-C into the PC first: the two USB ports must not be powered at the same time.",
+							],
+							confirmLabel: 'Reboot bridge',
+							onConfirm: () => xs.command(XS_CMD.bootsel),
+						})}
 				>
-					{xs.testing ? 'Stop test' : 'Start test'}
+					RP2040 → bootloader
 				</button>
-			{/snippet}
-			{#if r && !r.gyro}
-				<p class="text-app-muted text-sm">This nRF firmware does not report the gyro yet; update it.</p>
-			{:else}
-				<label class="mb-3 flex max-w-md items-center gap-3 text-sm">
-					<span class="shrink-0">Game look speed</span>
-					<input type="range" class="w-full" min="60" max="540" step="10" bind:value={lookSpeed} />
-					<span class="text-secondary-700-300 w-16 text-right tabular-nums">{lookSpeed}°/s</span>
-				</label>
-				<div class="flex flex-wrap gap-3">
-					<canvas bind:this={stickCv} width="170" height="170" class="bg-app-well border-app-line rounded-base border"
-					></canvas>
-					<canvas bind:this={curveCv} width="240" height="170" class="bg-app-well border-app-line rounded-base border"
-					></canvas>
-					<canvas bind:this={camCv} width="300" height="170" class="bg-app-well border-app-line rounded-base border"
-					></canvas>
-				</div>
-				<p class="text-app-muted mt-2 text-xs tabular-nums">{testLine}</p>
-			{/if}
-		</Panel>
-	</div>
+			</div>
+		{/if}
+	</Panel>
+
+	<Panel title="Gyro tester" class={show === 'gyro' && gyroOn ? '' : 'hidden'} disabled={!v || !r?.gyro}>
+		{#snippet info()}
+			<InfoPopover title="Gyro tester">
+				Replays mode 15's gyro mapping on the live controller with the settings above (sliders apply while dragging).
+				Lay the controller still for a second first so it finds its zero point. The camera view turns at Game look speed
+				at full stick — set it close to your game's camera speed; it is only for this preview.
+			</InfoPopover>
+		{/snippet}
+		{#snippet actions()}
+			<button
+				type="button"
+				class="btn btn-sm {xs.testing ? 'preset-filled-warning-500' : 'preset-filled-primary-500'}"
+				onclick={() => (xs.testing ? xs.stopTest() : xs.startTest())}
+			>
+				{xs.testing ? 'Stop test' : 'Start test'}
+			</button>
+		{/snippet}
+		{#if r && !r.gyro}
+			<p class="text-app-muted text-sm">This nRF firmware does not report the gyro yet; update it.</p>
+		{:else}
+			<label class="mb-3 flex max-w-md items-center gap-3 text-sm">
+				<span class="shrink-0">Game look speed</span>
+				<input type="range" class="w-full" min="60" max="540" step="10" bind:value={lookSpeed} />
+				<span class="text-secondary-700-300 w-16 text-right tabular-nums">{lookSpeed}°/s</span>
+			</label>
+			<div class="flex flex-wrap gap-3">
+				<canvas bind:this={stickCv} width="170" height="170" class="bg-app-well border-app-line rounded-base border"
+				></canvas>
+				<canvas bind:this={curveCv} width="240" height="170" class="bg-app-well border-app-line rounded-base border"
+				></canvas>
+				<canvas bind:this={camCv} width="300" height="170" class="bg-app-well border-app-line rounded-base border"
+				></canvas>
+			</div>
+			<p class="text-app-muted mt-2 text-xs tabular-nums">{testLine}</p>
+		{/if}
+	</Panel>
 {/if}
 
 <ConfirmDialog spec={confirming} onCancel={() => (confirming = null)} />

@@ -45,6 +45,8 @@ XboneUsbStatus xboneUsbStatus();
 // Whether mode 15's "while LT held" gyro gate is open for this input, for the panel's gyro tester.
 struct PuckInput;
 bool xboneAimHeld(const PuckInput &in);
+// Same for the button reserved for the gyro.
+bool xboneGyroButtonHeld(const PuckInput &in);
 
 const usbd_class_driver_t *xboneClassDriver(void);
 // Microsoft OS 1.0 descriptors (Windows loads its GIP driver from them; the console ignores them).

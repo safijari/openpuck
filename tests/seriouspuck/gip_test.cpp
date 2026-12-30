@@ -290,6 +290,77 @@ void test_announce_repeats_until_answered()
 	CHECK_EQ(count(drain(dev, now, {}, 5000), GIP_ANNOUNCE), 0);
 }
 
+void test_battery_status()
+{
+	CHECK_EQ(gip_status(79, false, true), 0x87);
+	CHECK_EQ(gip_status(5, true, true), 0x84);
+	CHECK_EQ(gip_status(0, true), 0x80); // unknown
+	CHECK_EQ(gip_status(5, false), 0x88);
+	CHECK_EQ(gip_status(50, false), 0x8A);
+	CHECK_EQ(gip_status(100, true), 0x9B);
+
+	GipDevice dev;
+	uint32_t now = 0;
+	dev.reset(now);
+	dev.set_pad_ready(true);
+	drain(dev, now, {}, 600);
+	const uint8_t done[] = { GIP_AUTH, 0x20, 0x07, 0x02, 0x01, 0x00 };
+	dev.on_console_packet(done, sizeof(done));
+	dev.to_pad().clear();
+	CHECK_EQ(count(drain(dev, now, {}, 50), GIP_KEEPALIVE), 0);
+	dev.set_status(0x8A);
+	const auto sent = drain(dev, now, {}, 50);
+	CHECK_EQ(count(sent, GIP_KEEPALIVE), 1); // at once, and only once
+	const GipPacket *status = find(sent, GIP_KEEPALIVE);
+	CHECK(status && status->data[4] == 0x8A && status->data[3] == 4);
+}
+
+void test_pad_reset_at_standby()
+{
+	PadRestart r;
+	r.status(true);
+	r.auth_relayed();
+	r.console_gone();
+	CHECK(r.take(0) == PadRestart::Step::Reset);
+	r.status(false);
+	r.status(true);
+	r.console_gone(); // the suspend that follows
+	CHECK(r.take(2000) == PadRestart::Step::None);
+	r.console_opened(); // already fresh: the console need not wait
+	CHECK(r.take(9000) == PadRestart::Step::None);
+}
+
+void test_pad_light()
+{
+	PadLight s;
+	CHECK(!s.dark(0, false));
+	// The console suspends the port.
+	CHECK(!s.dark(1000, true));
+	CHECK(!s.dark(5900, true));
+	CHECK(s.dark(6000, true));
+	// Woken by us: the port stays suspended while the console boots.
+	s.waking(10000);
+	CHECK(!s.dark(10000, true));
+	CHECK(!s.dark(39000, true));
+	// It never started.
+	CHECK(!s.dark(41000, true));
+	CHECK(s.dark(46000, true));
+	// Started without us.
+	CHECK(!s.dark(50000, false));
+
+	// The console keeps the port running in standby.
+	s.power_off(60000);
+	s.console_packet(60500);
+	CHECK(!s.dark(60500, false));
+	CHECK(s.dark(65500, false));
+	s.console_packet(70000);
+	CHECK(!s.dark(70000, false));
+	s.power_off(80000);
+	CHECK(!s.dark(80000, false));
+	s.opened();
+	CHECK(!s.dark(90000, false));
+}
+
 void test_quiesce_stops_rumble()
 {
 	GipDevice dev;
@@ -647,6 +718,9 @@ int main()
 	test_keepalive();
 	test_guide_repeats_until_acked();
 	test_quiesce_stops_rumble();
+	test_battery_status();
+	test_pad_reset_at_standby();
+	test_pad_light();
 	test_announce_repeats_until_answered();
 	test_reconnect_when_pad_arrives_late();
 	test_power_off();

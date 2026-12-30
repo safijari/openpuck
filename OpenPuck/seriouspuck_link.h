@@ -22,6 +22,8 @@ bool spLinkSendCommand(seriouspuck::BridgeCommand command);
 // Last HostStatus from the bridge, and whether the bridge was heard from in the last 3 s.
 const seriouspuck::HostStatus &spLinkHostStatus();
 bool spLinkBridgeAlive();
+// The image the bridge runs; id 0 from one that does not say.
+const seriouspuck::BuildStamp &spLinkBridgeBuild();
 // Frames lost or rejected on the receive side (diagnostics).
 uint32_t spLinkBadFrames();
 

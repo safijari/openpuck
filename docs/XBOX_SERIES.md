@@ -106,7 +106,7 @@ details.
 
 In Steam mode, over USB, the **Mapping** page has an **Xbox Series** tab when the XS
 image is running (the previous panel, `legacy.html`, shows a **SeriousPuck XS**
-card instead). The settings are saved on the puck (`/xs.bin`) one second after the
+card instead). The settings are saved on the puck (`/xs.bin`, `/xs2.bin` to `/xs4.bin`) one second after the
 last change. Mode 15 applies them as soon as it starts.
 New defaults in an update do not touch settings already saved.
 
@@ -127,12 +127,26 @@ USB-only, because the Bluetooth link has no authentication.
   controller (off by default), LED brightness.
 - **Trackpad → stick**: each trackpad off (default), left stick or right stick;
   the left one can also be the D-pad (touch), four-way or eight-way.
-- **Right stick (mouse-like)** for the right trackpad: the stick follows the
-  speed of the finger instead of its position, with its own sensitivity and
-  dead-zone offset. A real USB mouse next to the controller is not offered: the
+- **Mouse-like** for the right trackpad: the trackpad mouse of the other modes
+  with the camera for a cursor. **Sensitivity** (lower = faster) and **Glide /
+  friction** mean the same as in Feel, but are set per profile; the dead-zone
+  offset crosses the game's stick dead zone. A real USB mouse next to the controller is not offered: the
   console authenticated the controller but never polled the mouse interface,
   with device class 0xFF, 0x00 and 0xEF alike.
-- **Restore defaults**.
+- **Trackpad clicks**: any Xbox button for each trackpad, or the left one as four
+  buttons (up, right, down, left).
+- **Gyro button**: a paddle, QAM or a trackpad click that turns the gyro on while
+  held, pauses it while held, or toggles it. It no longer sends its own mapping.
+- **Sticks and triggers**: dead zone and curve per stick; start and full point per
+  trigger, for a hair trigger.
+- **Battery**: the console shows every wired controller as plugged in, an original
+  one with batteries included, so the panel offers no option for it. The panel
+  itself shows the Steam Controller's level.
+- **Profiles**: four independent sets of all the settings above. Hold QAM and press
+  D-pad up, right, down or left for profile 1 to 4; the controller ticks the
+  number. While this is on, a short QAM press is sent on release and a long one
+  after 0.4 s.
+- **Restore defaults** (of the profile in use).
 
 The card also shows the bridge state:
 
@@ -153,7 +167,7 @@ puck is never sent an opcode it doesn't parse.
 
 | Op | Bytes | Meaning |
 |---|---|---|
-| `0x26` | `[op][field][value]` | set one setting (`field` `0xFF` restores all defaults) |
+| `0x26` | `[op][field][value]` | set one setting (`field` `0xFF` restores all defaults, `0xFE` switches to profile `value`, `0xFD` copies the profile in use over profile `value`) |
 | `0x27` | `[op]` | read the settings |
 | `0x28` | `[op][cmd]` | bridge command: 1 status now, 2 RP2040 bootloader, 3 restart controller |
 | `0x29` | `[op][since u16]` | read the event log from entry `since` on, over Bluetooth only |
@@ -171,7 +185,7 @@ puck is never sent an opcode it doesn't parse.
 - `[appBase >> 12]`: `0x27` on an S140 7.x bootloader, `0x26` on S140 6.x. The panel's firmware
   update accepts only images linked for that base;
 - `[gx gy gz s16][imuTimestamp u32][gate]`: the active controller's raw gyro and the gyro gate
-  (bit 0 right pad touched, bit 1 LT held, bit 2 left grip, bit 3 right grip). The panel's gyro tester replays the
+  (bit 0 right pad touched, bit 1 LT held, bit 2 left grip, bit 3 right grip, bit 4 gyro button). The panel's gyro tester replays the
   mode-15 mapper on it.
 
 The field numbers are `XsField` in `OpenPuck/src/seriouspuck/xs_settings.hpp`.

@@ -22,7 +22,8 @@ npm run dev        # http://localhost:5173, reloads as you edit
 WebUSB needs a secure context; `http://localhost` counts, `file://` does not.
 
 No hardware? `?fixture=true` renders the whole panel against a recorded status
-blob, and `?fixture=dongle` renders the ReversePuck layout. Both label
+blob, `?fixture=dongle` renders the ReversePuck layout, and `?fixture=xs` a puck
+in Xbox Series mode, where edits change the local copy. All of them label
 themselves "demo data" so recorded values are never mistaken for a real puck.
 
 | Command          | What it does                                 |

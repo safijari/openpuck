@@ -10,6 +10,9 @@
    actually flips the whole system -- components in portals included. */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Room for a bar that stays in view; a phone on its side has none. */
+@custom-variant tall (@media (height >= 500px));
+
 @theme {
 	--font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
@@ -32,9 +35,23 @@
    repeat(auto-fit, minmax(N, 1fr)) is not spelled out as an arbitrary property
    at every call site. */
 @utility autofit-* {
-	grid-template-columns: repeat(auto-fit, minmax(--value([*]), 1fr));
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, --value([*])), 1fr));
 }
 
 @utility autofill-* {
-	grid-template-columns: repeat(auto-fill, minmax(--value([*]), 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, --value([*])), 1fr));
+}
+
+/* Tabs that wrap on a wide screen and scroll sideways on a narrow one. */
+@utility chip-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.375rem;
+	@media (width < 40rem) {
+		flex-wrap: nowrap;
+		overflow-x: auto;
+		scrollbar-width: none;
+		margin-inline: -1rem;
+		padding-inline: 1rem;
+	}
 }

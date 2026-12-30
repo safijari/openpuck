@@ -22,6 +22,7 @@ enum XsLogEvent : uint8_t {
 	XL_COMMAND, // other GIP command from the console
 	XL_GUIDE_ACK, // the console acknowledged XL_GUIDE
 	XL_HELLO, // announcement sent, its sequence number
+	XL_PAD_LIGHT, // 0/1 light of the Xbox controller
 };
 
 #define XL_FRAME_MAX 234
