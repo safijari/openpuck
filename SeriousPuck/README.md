@@ -11,7 +11,8 @@ Steam Controller ~~2.4 GHz~~> XIAO nRF52840 (OpenPuck) --USB-C--> Xbox console
 ```
 
 - **nRF52840**: the controller the console sees (GIP protocol). Output = Steam Controller (gyro aim,
-  trackpads) + the real pad, combined. Console rumble goes to the Steam Controller.
+  trackpads) + the real pad, combined. Console rumble goes to the Steam Controller,
+  the trigger motors as tones on the trackpads.
 - **RP2040**: only a USB host. It starts the original pad so the pad can answer the console's
   authentication (relayed unchanged over the UART).
 

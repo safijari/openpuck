@@ -1,4 +1,4 @@
 {
-	"nrf52840": { "file": "seriouspuck-nrf52840-xiao.uf2", "id": "cc9298a8", "time": 1798647157 },
+	"nrf52840": { "file": "seriouspuck-nrf52840-xiao.uf2", "id": "ca2445fe", "time": 1798648192 },
 	"rp2040": { "file": "seriouspuck-rp2040-bridge.uf2", "id": "2ff1d230", "time": 1798639622 }
 }

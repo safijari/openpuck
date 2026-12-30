@@ -12,12 +12,13 @@ add_library(seriouspuck_core STATIC
     ${SP_SRC}/seriouspuck/mapper.cpp
     ${SP_SRC}/seriouspuck/xgip_protocol.cpp
     ${SP_SRC}/seriouspuck/gip.cpp
+    ${SP_SRC}/seriouspuck/rumble.cpp
     ${SP_SRC}/seriouspuck/xs_settings.cpp)
 target_include_directories(seriouspuck_core PUBLIC ${SP_SRC})
 target_compile_features(seriouspuck_core PUBLIC cxx_std_17)
 target_compile_options(seriouspuck_core PRIVATE -Wall -Wextra -Wpedantic)
 
-foreach(name protocol mapper gip xs_settings)
+foreach(name protocol mapper gip rumble xs_settings)
     add_executable(${name}_test ${name}_test.cpp)
     target_link_libraries(${name}_test PRIVATE seriouspuck_core)
     target_compile_options(${name}_test PRIVATE -Wall -Wextra -Wpedantic)

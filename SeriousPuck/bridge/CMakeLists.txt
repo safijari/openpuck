@@ -22,6 +22,7 @@ add_executable(seriouspuck_bridge
     ${SP_SRC}/seriouspuck/protocol.cpp
     ${SP_SRC}/seriouspuck/xgip_protocol.cpp
     ${SP_SRC}/seriouspuck/gip.cpp
+    ${SP_SRC}/seriouspuck/rumble.cpp
 )
 target_include_directories(seriouspuck_bridge PRIVATE ${CMAKE_CURRENT_LIST_DIR} ${SP_SRC})
 target_compile_options(seriouspuck_bridge PRIVATE -Wall -Wextra -Wno-unused-parameter)

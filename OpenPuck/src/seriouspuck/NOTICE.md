@@ -11,6 +11,11 @@ License** reproduced below.
 | [gip.cpp](gip.cpp), [gip.hpp](gip.hpp) | packet contents, timing and the raw auth relay follow `src/drivers/xbone/XBOneDriver.cpp`, `XBOneAuthUSBListener.cpp` and `headers/drivers/xbone/XBOneDescriptors.h` |
 | [../../mode_xbone.cpp](../../mode_xbone.cpp) | USB identity and interface layout of GP2040-CE's Xbox One mode (PDP `0E6F:02A4`, interface `FF/47/D0`) |
 
+[rumble.cpp](rumble.cpp) follows the rumble envelopes and trigger tones that
+HiSkyZen wrote for OpenPuck in [PR #369](https://github.com/safijari/openpuck/pull/369);
+the tone values are theirs, tuned on a Steam Controller. It is under the
+repository's license.
+
 The rest of SeriousPuck is part of OpenPuck and covered by the repository's
 license. Keep this notice, and the MIT notice at the top of the `xgip_protocol`
 files, when redistributing source or firmware built from it.

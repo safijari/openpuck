@@ -546,7 +546,7 @@
 						<div class="col-span-full">{@render section('Feel', gyroFeel)}</div>
 					{/if}
 				{:else if shown === 'behaviour'}
-					{@render section('Rumble', rumble)}
+					{@render section('Rumble', rumble, 'Trigger rumble plays on the trackpad of the same side.')}
 					{#if extras}{@render section('LED', light)}{/if}
 				{/if}
 			</div>

@@ -124,7 +124,8 @@ USB-only, because the Bluetooth link has no authentication.
   **Default (per-mode)** at first, which is Share here. A paddle set to LT also counts as LT for the gyro.
 - **Behaviour**: A/B + X/Y swap (face buttons only, remapped buttons keep their
   target), trackpad haptics, rumble on the Steam Controller and on the Xbox
-  controller (off by default), LED brightness.
+  controller (off by default), LED brightness. The Steam Controller has no motors in
+  its triggers: the console's trigger rumble plays on the trackpad of the same side.
 - **Trackpad → stick**: each trackpad off (default), left stick or right stick;
   the left one can also be the D-pad (touch), four-way or eight-way.
 - **Mouse-like** for the right trackpad: the trackpad mouse of the other modes

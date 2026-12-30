@@ -46,6 +46,9 @@ static constexpr uint32_t kWakeUnlinkedMs = 1500;
 static constexpr uint32_t kWakeRetryMs = 1000;
 static constexpr uint8_t kWakeTries = 5;
 static constexpr unsigned long kHelloPeriodMs = 1000;
+// haptics.cpp ends a rumble that is not repeated within 2.5 s; one command of the
+// console can last longer.
+static constexpr unsigned long kRumbleRefreshMs = 1000;
 // The bridge's start-up packets, the last of which light the controller, still
 // follow when it reports the controller ready.
 static constexpr unsigned long kPadLitMs = 500;
@@ -681,6 +684,51 @@ static void tickTask(unsigned long now)
 	sinceMs = now;
 }
 
+// Rumble from the console: the main motors on the grips, the trigger motors on
+// the trackpads.
+static void rumbleTask(unsigned long now, bool suspended)
+{
+	static bool on, dirty;
+	static unsigned long sentMs;
+	static int slot = -1;
+	static sp::TriggerTone tones[2];
+	sp::GipRumble m;
+	dirty |= s_gip.rumble(now, m);
+	if (!slotAlive(s_slot, now)) {
+		on = false;
+		slot = -1;
+		return;
+	}
+	if (slot != s_slot) {
+		slot = s_slot;
+		on = false;
+		for (sp::TriggerTone &t : tones)
+			t.forget();
+	}
+	if (!g_rumble || suspended)
+		m = sp::GipRumble{};
+
+	const bool want = m.left || m.right;
+	if (want ? dirty || !on || now - sentMs >= kRumbleRefreshMs : on) {
+		if (hapticSteamRumble((uint16_t)(m.left * 655u),
+				      (uint16_t)(m.right * 655u),
+				      (uint8_t)slot)) {
+			on = want;
+			dirty = false;
+			sentMs = now;
+		}
+	}
+
+	const uint8_t strength[2] = { m.left_trigger, m.right_trigger };
+	for (uint8_t side = 0; side < 2; side++) {
+		uint8_t p[sp::TriggerTone::kLength];
+		if (tones[side].tick(side,
+				     haptic82Blocked(slot) ? 0 : strength[side],
+				     g_rumbleScale, now, p))
+			relayEnqueue(0x83, p, sizeof p, true, (uint8_t)slot);
+	}
+}
+
 void XboneController::task()
 {
 	const unsigned long now = millis();
@@ -834,17 +882,7 @@ void XboneController::task()
 		pad.buttons |= sp::XboxGuide;
 	s_state = sp::combine(s_mapper.map(nowUs), pad);
 
-	// rumble from the console -> the Steam Controller
-	if (s_gip.rumble_changed()) {
-		const sp::GipRumble r = s_gip.take_rumble();
-		if (g_rumble && slotAlive(s_slot, now))
-			hapticSteamRumble(
-				(uint16_t)((r.left > 100 ? 100 : r.left) *
-					   655u),
-				(uint16_t)((r.right > 100 ? 100 : r.right) *
-					   655u),
-				(uint8_t)s_slot);
-	}
+	rumbleTask(now, suspended);
 }
 
 #endif // SERIOUSPUCK

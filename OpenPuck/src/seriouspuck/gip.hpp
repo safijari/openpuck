@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "mapper.hpp"
+#include "rumble.hpp"
 #include "protocol.hpp"
 #include "xgip_protocol.h"
 
@@ -69,11 +70,6 @@ template <int N> class GipQueue {
 	GipPacket items_[N];
 	int head_ = 0;
 	int count_ = 0;
-};
-
-// Rumble command from the console (GIP_CMD_RUMBLE), motor strengths 0..100.
-struct GipRumble {
-	uint8_t left_trigger = 0, right_trigger = 0, left = 0, right = 0;
 };
 
 // First byte of the status message (0x03) for a controller that is on:
@@ -137,14 +133,10 @@ class GipDevice {
 		power_off_ = false;
 		return off;
 	}
-	bool rumble_changed() const
+	// Motor strengths at this moment. Call every loop; true when they changed.
+	bool rumble(uint32_t now_ms, GipRumble &out)
 	{
-		return rumble_changed_;
-	}
-	GipRumble take_rumble()
-	{
-		rumble_changed_ = false;
-		return rumble_;
+		return rumble_.tick(now_ms, out);
 	}
 
 	// For tests: Guide is sent as a separate "virtual key code" packet, not in the input report.
@@ -176,6 +168,7 @@ class GipDevice {
 	GipQueue<32> to_console_;
 	GipQueue<24> to_pad_;
 
+	uint32_t now_ms_ = 0; // of the last tick()
 	State state_ = State::NotReady;
 	uint32_t announce_timer_ = 0;
 	uint32_t announce_serial_ = 0;
@@ -206,8 +199,7 @@ class GipDevice {
 	Pending pending_ = Pending::None;
 	uint8_t pending_sequence_ = 0;
 
-	GipRumble rumble_{};
-	bool rumble_changed_ = false;
+	RumblePlayer rumble_;
 	bool forward_rumble_ = false;
 	bool power_off_ = false;
 };

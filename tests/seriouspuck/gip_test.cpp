@@ -369,12 +369,14 @@ void test_quiesce_stops_rumble()
 				   0x0F,	   0, 0, 50, 60,
 				   0xFF,	   0, 0 };
 	dev.on_console_packet(rumble, sizeof(rumble));
-	CHECK_EQ(dev.take_rumble().left, 50);
+	GipRumble r;
+	CHECK(dev.rumble(0, r));
+	CHECK_EQ(r.left, 50);
 	const uint8_t quiesce[] = { GIP_POWER_MODE_DEVICE_CONFIG, 0x20, 2, 1,
 				    0x05 };
 	dev.on_console_packet(quiesce, sizeof(quiesce));
-	CHECK(dev.rumble_changed());
-	CHECK_EQ(dev.take_rumble().left, 0);
+	CHECK(dev.rumble(0, r));
+	CHECK_EQ(r.left, 0);
 }
 
 void test_keepalive()
@@ -429,11 +431,15 @@ void test_rumble()
 				   0x0F,	   10,	 20,   30,   40,
 				   0xFF,	   0x00, 0xFF };
 	dev.on_console_packet(rumble, sizeof(rumble));
-	CHECK(dev.rumble_changed());
-	const GipRumble r = dev.take_rumble();
+	GipRumble r;
+	CHECK(dev.rumble(now, r));
 	CHECK_EQ(r.left_trigger, 10);
 	CHECK_EQ(r.right, 40);
-	CHECK(!dev.rumble_changed());
+	CHECK(!dev.rumble(now, r));
+
+	dev.reset(now); // a new session starts silent
+	CHECK(dev.rumble(now, r));
+	CHECK_EQ(r.right, 0);
 }
 
 void test_rumble_forwarded_to_pad()

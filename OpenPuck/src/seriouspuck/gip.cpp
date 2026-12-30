@@ -195,6 +195,8 @@ void GipDevice::reset(uint32_t now_ms)
 	outgoing_.reset();
 	to_console_.clear();
 	to_pad_.clear();
+	rumble_.stop();
+	now_ms_ = now_ms;
 	state_ = State::ReadyAnnounce;
 	announce_timer_ = now_ms;
 	announce_serial_ = now_ms;
@@ -280,8 +282,7 @@ void GipDevice::on_console_packet(const uint8_t *data, uint16_t len)
 			power_off_ = true;
 		if (incoming_.getDataLength() >= 1 &&
 		    incoming_.getData()[0] == kPowerQuiesceMode) {
-			rumble_ = GipRumble{};
-			rumble_changed_ = true;
+			rumble_.stop();
 		}
 		break;
 	case GIP_ACK_RESPONSE:
@@ -299,17 +300,11 @@ void GipDevice::on_console_packet(const uint8_t *data, uint16_t len)
 			queue_descriptor();
 		break;
 	case GIP_CMD_RUMBLE:
-		if (incoming_.getDataLength() >= 6) {
-			const uint8_t *d = incoming_.getData();
-			rumble_.left_trigger = d[2];
-			rumble_.right_trigger = d[3];
-			rumble_.left = d[4];
-			rumble_.right = d[5];
-			rumble_changed_ = true;
-			// Same command format on the real controller.
-			if (forward_rumble_ && pad_ready_)
-				to_pad_.push(data, len);
-		}
+		rumble_.apply(incoming_.getData(), incoming_.getDataLength(),
+			      now_ms_);
+		// Same command format on the real controller.
+		if (forward_rumble_ && pad_ready_)
+			to_pad_.push(data, len);
 		break;
 	case GIP_AUTH:
 	case GIP_FINAL_AUTH:
@@ -333,6 +328,7 @@ void GipDevice::on_pad_packet(const uint8_t *data, uint16_t len)
 
 void GipDevice::tick(uint32_t now_ms)
 {
+	now_ms_ = now_ms;
 	if (waiting_ack_) {
 		if (now_ms - ack_start_ < kAckTimeoutMs)
 			return;
